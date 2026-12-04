@@ -1,11 +1,14 @@
 #include "services/fable_stage.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <string_view>
 #include <utility>
 
 #include "models/failure.hpp"
+#include "models/usage.hpp"
 #include "services/fable_response_reader.hpp"
 #include "text/blank.hpp"
 
@@ -14,7 +17,7 @@ namespace {
 
 constexpr std::string_view kEndpoint = "https://api.anthropic.com/v1/messages";
 constexpr std::string_view kApiVersion = "2023-06-01";
-constexpr int kMaxOutputTokens = 128000;
+constexpr std::uint64_t kMaxOutputTokens = 128000;
 /// Bounds the protocol loop and the memory of one stage, not the spending.
 constexpr int kMaxApiResponses = 64;
 constexpr std::size_t kMaxRequestBytes = std::size_t{96} * 1024 * 1024;
@@ -24,14 +27,33 @@ constexpr std::size_t kMaxRequestBytes = std::size_t{96} * 1024 * 1024;
 constexpr std::string_view kFirstFullInclusionSearchTool = "web_search_20260318";
 constexpr std::string_view kFirstFullInclusionFetchTool = "web_fetch_20260318";
 
+/// The `max_tokens` of the next request: the largest output that a response may have, or what is
+/// left of the token budget of the stage when that is less. Zero when the budget is spent.
+std::uint64_t output_limit(const models::Config& config, const models::Usage& spent) {
+    if (!config.stage_token_budget) {
+        return kMaxOutputTokens;
+    }
+    const std::uint64_t budget = *config.stage_token_budget;
+    const std::uint64_t left = spent.tokens() < budget ? budget - spent.tokens() : 0;
+    return std::min(kMaxOutputTokens, left);
+}
+
+models::Failure budget_failure(models::Stage stage) {
+    return {stage, "TOKEN_BUDGET_EXCEEDED", "Fable used up the token budget of the stage"};
+}
+
 /// Decides what the stop reason of a response means. Returns true when the turn is paused and must
 /// be continued, false when it is complete; a cut-off, a refusal or anything else is a failure.
-bool is_paused(models::Stage stage, const json::Value& response) {
+/// `budget_limited` says that the token budget, not the model, set the limit of the response.
+bool is_paused(models::Stage stage, const json::Value& response, bool budget_limited) {
     const std::string reason = json::text_member(response, "stop_reason");
     if (reason == "pause_turn") {
         return true;
     }
     if (reason == "max_tokens") {
+        if (budget_limited) {
+            throw budget_failure(stage);
+        }
         throw models::Failure(stage, "TOKEN_LIMIT", "Fable hit output token limit");
     }
     if (reason == "refusal") {
@@ -91,6 +113,11 @@ std::string finish(
         report += "\nWeb Fetch limitations (some documents were unavailable): " +
                   boost::json::serialize(reader.unavailable_documents());
     }
+    if (reader.refused_searches() > 0) {
+        report += "\nWeb Search limitation (the limit of searches was reached; refused searches: " +
+                  std::to_string(reader.refused_searches()) +
+                  "): the verification may be incomplete.";
+    }
     log_summary(stage, reader, started);
     return report;
 }
@@ -110,9 +137,14 @@ std::string FableStage::run(
     json::Object request = build_request(system_prompt, input);
     FableResponseReader reader(stage, evidence);
     for (int response_count = 0; response_count < kMaxApiResponses; ++response_count) {
+        const std::uint64_t limit = output_limit(config_, reader.usage());
+        if (limit == 0) {
+            throw budget_failure(stage);
+        }
+        request["max_tokens"] = static_cast<std::int64_t>(limit);
         const json::Value response = send(stage, request, deadline);
         reader.read(response);
-        if (!is_paused(stage, response)) {
+        if (!is_paused(stage, response, limit < kMaxOutputTokens)) {
             return finish(stage, reader, started);
         }
         extend_request(request, response);
@@ -135,13 +167,20 @@ json::Object FableStage::build_request(
     if (std::string_view(config_.fetch_tool) >= kFirstFullInclusionFetchTool) {
         fetch["response_inclusion"] = "full";
     }
+    // Without a configured `max_uses` the number of searches and fetches is not limited.
+    if (config_.search_max_uses) {
+        search["max_uses"] = static_cast<std::int64_t>(*config_.search_max_uses);
+    }
+    if (config_.fetch_max_uses) {
+        fetch["max_uses"] = static_cast<std::int64_t>(*config_.fetch_max_uses);
+    }
     json::Object message{{"role", "user"}, {"content", boost::json::serialize(input)}};
-    // No `max_uses`: the number of searches and fetches is not limited.
+    // `max_tokens` is set again before every request, as the token budget shrinks: see `run`.
     return {
         {"model", config_.claude_model},
-        {"max_tokens", kMaxOutputTokens},
+        {"max_tokens", static_cast<std::int64_t>(kMaxOutputTokens)},
         {"stream", true},
-        {"output_config", json::Object{{"effort", "max"}}},
+        {"output_config", json::Object{{"effort", config_.claude_effort}}},
         {"system", system_prompt},
         {"messages", json::Array{std::move(message)}},
         {"tools", json::Array{std::move(search), std::move(fetch)}},
@@ -163,6 +202,7 @@ json::Value FableStage::send(
     return post_(
         PostRequest{
             .provider = models::Provider::Claude,
+            .stage = stage,
             .url = std::string(kEndpoint),
             .body = std::move(body),
             .headers =

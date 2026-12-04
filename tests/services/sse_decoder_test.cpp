@@ -1,13 +1,16 @@
 #include "services/sse_decoder.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 #include "models/provider.hpp"
+#include "models/usage.hpp"
 #include "services/malformed_stream.hpp"
 #include "services/upstream_error.hpp"
 #include "support/json_builders.hpp"
 #include "support/test.hpp"
+#include "support/thrown.hpp"
 
 namespace {
 
@@ -18,10 +21,13 @@ using verify::json::member;
 using verify::json::text_member;
 using verify::json::Value;
 using verify::models::Provider;
+using verify::models::Usage;
 using verify::services::decode_sse;
 using verify::services::MalformedStream;
+using verify::services::stream_usage;
 using verify::services::UpstreamError;
 using verify::test_support::parse;
+using verify::test_support::upstream_error_of;
 
 /// A streamed Claude response: thinking with a signature, a server tool call whose input arrives
 /// in pieces, an empty tool result, and a text with a citation; the turn is paused.
@@ -73,6 +79,17 @@ std::string upstream_code(Provider provider, std::string_view wire) {
         return error.code;
     }
     return {};
+}
+
+/// The error that a stream made of `event` alone raises.
+UpstreamError error_of_event(Provider provider, const std::string& event) {
+    const std::string wire = "data: " + event + "\n\n";
+    return upstream_error_of([&] { static_cast<void>(decode_sse(provider, wire)); });
+}
+
+/// The message of the provider failure that a stream made of `event` alone reports.
+std::string failure_message(Provider provider, const std::string& event) {
+    return error_of_event(provider, event).what();
 }
 
 TEST_CASE("decode_sse: assembles a Claude message from its events") {
@@ -227,11 +244,322 @@ TEST_CASE("decode_sse: reports a failure event of the stream as a provider failu
     }
 }
 
+TEST_CASE("decode_sse: names the kind of failure the provider reports") {
+    struct Case {
+        const char* label;
+        Provider provider;
+        const char* event;
+        const char* message;
+    };
+    const Case cases[] = {
+        {"Claude error type",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})",
+         "Provider stream reported failure: overloaded_error"},
+        {"OpenAI error code",
+         Provider::OpenAI,
+         R"({"type":"error","code":"rate_limit_exceeded","message":"Slow down"})",
+         "Provider stream reported failure: rate_limit_exceeded"},
+        {"OpenAI failed response",
+         Provider::OpenAI,
+         R"({"type":"response.failed","response":{"error":{"code":"server_error","message":"x"}}})",
+         "Provider stream reported failure: server_error"},
+        {"kind with digits",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"error_529"}})",
+         "Provider stream reported failure: error_529"},
+    };
+
+    for (const Case& test : cases) {
+        expect_eq(failure_message(test.provider, test.event), test.message, test.label);
+    }
+}
+
+TEST_CASE("decode_sse: keeps the text of a provider failure out of the message") {
+    struct Case {
+        const char* label;
+        Provider provider;
+        const char* event;
+    };
+    const Case cases[] = {
+        {"message without a kind",
+         Provider::Claude,
+         R"({"type":"error","error":{"message":"SECRET question text"}})"},
+        {"kind with capitals and spaces",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"Overloaded: SECRET"}})"},
+        {"kind with capitals only",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"OverloadedError"}})"},
+        {"kind with a space",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"over loaded"}})"},
+        {"kind with a colon",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"over:loaded"}})"},
+        {"kind with a hyphen",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"over-loaded"}})"},
+        {"kind that is not text", Provider::Claude, R"({"type":"error","error":{"type":503}})"},
+        {"empty kind", Provider::Claude, R"({"type":"error","error":{"type":""}})"},
+        {"OpenAI message only",
+         Provider::OpenAI,
+         R"({"type":"error","message":"SECRET question text"})"},
+        {"OpenAI failed response without an error",
+         Provider::OpenAI,
+         R"({"type":"response.failed","response":{}})"},
+    };
+
+    for (const Case& test : cases) {
+        expect_eq(
+            failure_message(test.provider, test.event),
+            "Provider stream reported failure or incomplete response",
+            test.label);
+    }
+}
+
+TEST_CASE("decode_sse: takes over a kind of failure of 40 characters but not of 41") {
+    const auto event_of_kind = [](std::size_t length) {
+        return R"({"type":"error","error":{"type":")" + std::string(length, 'a') + R"("}})";
+    };
+
+    expect_eq(
+        failure_message(Provider::Claude, event_of_kind(40)),
+        "Provider stream reported failure: " + std::string(40, 'a'),
+        "40 characters");
+    expect_eq(
+        failure_message(Provider::Claude, event_of_kind(41)),
+        "Provider stream reported failure or incomplete response",
+        "41 characters");
+}
+
+TEST_CASE("decode_sse: keeps the type and the message of a failure, for the log file only") {
+    struct Case {
+        const char* label;
+        Provider provider;
+        const char* event;
+        const char* type;
+        const char* message;
+    };
+    const Case cases[] = {
+        {"Claude",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})",
+         "overloaded_error",
+         "Overloaded"},
+        {"OpenAI error event",
+         Provider::OpenAI,
+         R"({"type":"error","code":"rate_limit_exceeded","message":"Slow down"})",
+         "rate_limit_exceeded",
+         "Slow down"},
+        {"OpenAI failed response",
+         Provider::OpenAI,
+         R"({"type":"response.failed","response":{"error":{"code":"server_error","message":"Oops"}}})",
+         "server_error",
+         "Oops"},
+        {"a type that is not an identifier, as written",
+         Provider::Claude,
+         R"({"type":"error","error":{"type":"Bad Type","message":"m"}})",
+         "Bad Type",
+         "m"},
+        {"nothing named", Provider::OpenAI, R"({"type":"error"})", "", ""},
+    };
+
+    for (const Case& test : cases) {
+        const UpstreamError error = error_of_event(test.provider, test.event);
+
+        expect_eq(error.provider_error_type, test.type, test.label);
+        expect_eq(error.provider_message, test.message, test.label);
+    }
+}
+
+TEST_CASE("decode_sse: keeps at most 4096 bytes of the message of a failure") {
+    const std::string event = R"({"type":"error","error":{"type":"api_error","message":")" +
+                              std::string(5000, 'm') + R"("}})";
+
+    expect_eq(
+        error_of_event(Provider::Claude, event).provider_message,
+        std::string(4096, 'm'),
+        "the message");
+}
+
 TEST_CASE("decode_sse: a failure event in the middle of a stream wins over the rest") {
     const std::string wire =
         std::string(kOpenAiCompleted) + "\n\n" + "data: {\"type\":\"error\"}\n\n";
 
     expect_eq(upstream_code(Provider::OpenAI, wire), "STREAM_ERROR", "code");
+}
+
+/// The start of a Claude stream that has told its input and the one output token it begins with.
+constexpr const char* kClaudeStart =
+    R"(data: {"type":"message_start","message":{"content":[],"usage":{"input_tokens":25,"output_tokens":1}}}
+
+)";
+
+constexpr const char* kSearchBlockStart =
+    R"(data: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}}
+
+)";
+
+TEST_CASE("stream_usage: reads the usage of a Claude stream that completed") {
+    const Usage usage = stream_usage(Provider::Claude, kClaudeWire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{9}, "input tokens");
+    expect_eq(usage.output_tokens, std::uint64_t{7}, "output tokens");
+    expect_eq(usage.web_searches, std::uint64_t{1}, "web searches");
+}
+
+TEST_CASE("stream_usage: reads what a Claude stream that broke off had told") {
+    const std::string wire = std::string(kClaudeStart) + kSearchBlockStart;
+
+    const Usage usage = stream_usage(Provider::Claude, wire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{25}, "input tokens");
+    expect_eq(usage.output_tokens, std::uint64_t{1}, "the one output token of the start");
+    expect_eq(usage.web_searches, std::uint64_t{1}, "the search that was asked for");
+}
+
+TEST_CASE("stream_usage: reads the usage of a Claude stream that ended in an error event") {
+    const std::string wire =
+        std::string(kClaudeStart) +
+        R"(data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+
+)";
+
+    const Usage usage = stream_usage(Provider::Claude, wire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{25}, "input tokens");
+    expect_eq(usage.output_tokens, std::uint64_t{1}, "output tokens");
+}
+
+TEST_CASE("stream_usage: takes the output tokens of the last Claude report") {
+    const std::string wire =
+        std::string(kClaudeStart) +
+        R"(data: {"type":"message_delta","delta":{},"usage":{"output_tokens":300}}
+
+data: {"type":"message_delta","delta":{},"usage":{"output_tokens":900}}
+
+)";
+
+    expect_eq(stream_usage(Provider::Claude, wire).output_tokens, std::uint64_t{900}, "output");
+}
+
+TEST_CASE("stream_usage: counts the searches the model asked for when none was reported") {
+    const std::string wire = std::string(kClaudeStart) + kSearchBlockStart +
+                             R"(data: {"type":"content_block_stop","index":0}
+
+data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"s2","name":"web_search","input":{}}}
+
+data: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"f1","name":"web_fetch","input":{}}}
+
+)";
+
+    expect_eq(
+        stream_usage(Provider::Claude, wire).web_searches,
+        std::uint64_t{2},
+        "two searches, and the fetch is not one");
+}
+
+TEST_CASE("stream_usage: takes the larger of the searches reported and the searches asked for") {
+    const std::string reported_more =
+        std::string(kClaudeStart) + kSearchBlockStart +
+        R"(data: {"type":"message_delta","delta":{},"usage":{"server_tool_use":{"web_search_requests":3}}}
+
+)";
+
+    expect_eq(
+        stream_usage(Provider::Claude, reported_more).web_searches,
+        std::uint64_t{3},
+        "reported 3, asked for 1");
+}
+
+TEST_CASE("stream_usage: stops reading a Claude stream at the first event that does not belong") {
+    const std::string wire =
+        std::string(kClaudeStart) +
+        R"(data: {"type":"content_block_delta","index":5,"delta":{"type":"text_delta","text":"x"}}
+
+data: {"type":"message_delta","delta":{},"usage":{"output_tokens":999}}
+
+)";
+
+    const Usage usage = stream_usage(Provider::Claude, wire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{25}, "what came before is kept");
+    expect_eq(usage.output_tokens, std::uint64_t{1}, "what came after is not");
+}
+
+TEST_CASE("stream_usage: skips lines that are not JSON objects") {
+    const std::string wire =
+        "data: not json\n\ndata: [1,2]\n\ndata: [DONE]\n\n" + std::string(kClaudeStart);
+
+    expect_eq(stream_usage(Provider::Claude, wire).input_tokens, std::uint64_t{25}, "input");
+}
+
+TEST_CASE("stream_usage: reads the usage of an OpenAI response that completed") {
+    const std::string wire =
+        R"(data: {"type":"response.created","response":{"status":"in_progress","usage":null}}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":50,"output_tokens":7}}}
+
+)";
+
+    const Usage usage = stream_usage(Provider::OpenAI, wire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{50}, "input tokens");
+    expect_eq(usage.output_tokens, std::uint64_t{7}, "output tokens");
+    expect_eq(usage.web_searches, std::uint64_t{0}, "web searches");
+}
+
+TEST_CASE("stream_usage: reads the usage that an incomplete or failed OpenAI response spent") {
+    const char* const events[] = {
+        R"({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":1200,"output_tokens":128000}}})",
+        R"({"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"},"usage":{"input_tokens":1200,"output_tokens":128000}}})",
+    };
+
+    for (const char* event : events) {
+        const Usage usage = stream_usage(Provider::OpenAI, std::string("data: ") + event + "\n\n");
+
+        expect_eq(usage.input_tokens, std::uint64_t{1200}, event);
+        expect_eq(usage.output_tokens, std::uint64_t{128000}, event);
+    }
+}
+
+TEST_CASE(
+    "stream_usage: keeps the usage that an OpenAI response reported when later events have none") {
+    const std::string wire =
+        R"(data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":50,"output_tokens":7}}}
+
+data: {"type":"response.done","response":{"usage":null}}
+
+)";
+
+    const Usage usage = stream_usage(Provider::OpenAI, wire);
+
+    expect_eq(usage.input_tokens, std::uint64_t{50}, "input tokens");
+    expect_eq(usage.output_tokens, std::uint64_t{7}, "output tokens");
+}
+
+TEST_CASE("stream_usage: has nothing for an OpenAI stream that never reported any") {
+    const std::string wire =
+        R"(data: {"type":"response.created","response":{"status":"in_progress","usage":null}}
+
+data: {"type":"response.output_text.delta","delta":"Hello"}
+
+)";
+
+    expect_eq(stream_usage(Provider::OpenAI, wire).empty(), true, "no usage");
+}
+
+TEST_CASE("stream_usage: has nothing for a wire that says nothing") {
+    for (const Provider provider : {Provider::Claude, Provider::OpenAI}) {
+        expect_eq(stream_usage(provider, "").empty(), true, "empty wire");
+        expect_eq(stream_usage(provider, "garbage\n\n").empty(), true, "garbage");
+        expect_eq(stream_usage(provider, "data: {}\n\n").empty(), true, "an empty event");
+    }
+}
+
+TEST_CASE("stream_usage: promises not to throw") {
+    static_assert(noexcept(stream_usage(Provider::Claude, std::string_view())));
 }
 
 }  // namespace

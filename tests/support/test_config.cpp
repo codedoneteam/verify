@@ -10,10 +10,10 @@ models::Config make_config() {
         .openai_model = "gpt-6.2-astra",
         .search_tool = "web_search_20260318",
         .fetch_tool = "web_fetch_20260318",
-        .research_prompt = "RESEARCH PROMPT",
         .critique_prompt = "CRITIQUE PROMPT",
-        .astra_prompt = "ASTRA PROMPT",
+        .openai_prompt = "OPENAI PROMPT",
         .stage_timeout = std::chrono::seconds(1800),
+        .log_file = {},  // no file: a test that wants the log names a file of its own
     };
 }
 

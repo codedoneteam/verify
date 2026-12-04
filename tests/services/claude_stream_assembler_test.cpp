@@ -1,10 +1,12 @@
 #include "services/claude_stream_assembler.hpp"
 
+#include <cstdint>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "models/usage.hpp"
 #include "services/malformed_stream.hpp"
 #include "support/json_builders.hpp"
 #include "support/test.hpp"
@@ -15,6 +17,7 @@ using mini_test::expect_eq;
 using mini_test::expect_throws;
 using verify::json::member;
 using verify::json::Value;
+using verify::models::Usage;
 using verify::services::ClaudeStreamAssembler;
 using verify::services::MalformedStream;
 using verify::test_support::parse;
@@ -154,6 +157,74 @@ TEST_CASE("ClaudeStreamAssembler: consume replaces later usage numbers and merge
             R"({"input_tokens":12,"server_tool_use":{"web_search_requests":1,"web_fetch_requests":2},)"
             R"("output_tokens":5})"),
         "usage");
+}
+
+constexpr const char* kSearchStart =
+    R"({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}})";
+
+TEST_CASE("ClaudeStreamAssembler: usage is zero before the stream has said anything") {
+    const ClaudeStreamAssembler assembler;
+
+    expect_eq(assembler.usage().empty(), true, "no usage");
+}
+
+TEST_CASE("ClaudeStreamAssembler: usage tells what the events so far report") {
+    ClaudeStreamAssembler assembler;
+
+    feed(assembler, {kStart});
+
+    const Usage after_start = assembler.usage();
+    expect_eq(after_start.input_tokens, std::uint64_t{9}, "input tokens after the start");
+    expect_eq(after_start.output_tokens, std::uint64_t{0}, "no output tokens yet");
+
+    feed(assembler, {kEndTurn});
+
+    const Usage after_delta = assembler.usage();
+    expect_eq(after_delta.input_tokens, std::uint64_t{9}, "input tokens after the delta");
+    expect_eq(after_delta.output_tokens, std::uint64_t{5}, "output tokens after the delta");
+}
+
+TEST_CASE("ClaudeStreamAssembler: usage counts the web searches the model has asked for") {
+    ClaudeStreamAssembler assembler;
+
+    feed(assembler, {kStart, kSearchStart});
+
+    expect_eq(assembler.usage().web_searches, std::uint64_t{1}, "searches asked");
+}
+
+TEST_CASE("ClaudeStreamAssembler: usage does not count other tools as searches") {
+    ClaudeStreamAssembler assembler;
+
+    feed(
+        assembler,
+        {kStart,
+         R"({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"f1","name":"web_fetch","input":{}}})",
+         R"({"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"s1","content":[]}})"});
+
+    expect_eq(assembler.usage().web_searches, std::uint64_t{0}, "no search");
+}
+
+TEST_CASE("ClaudeStreamAssembler: usage counts only the tool calls of the server as searches") {
+    ClaudeStreamAssembler assembler;
+
+    feed(
+        assembler,
+        {kStart,
+         R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c1","name":"web_search","input":{}}})"});
+
+    expect_eq(assembler.usage().web_searches, std::uint64_t{0}, "no search");
+}
+
+TEST_CASE("ClaudeStreamAssembler: usage takes the larger of the searches reported and asked for") {
+    ClaudeStreamAssembler assembler;
+
+    feed(
+        assembler,
+        {kStart,
+         kSearchStart,
+         R"({"type":"message_delta","delta":{},"usage":{"server_tool_use":{"web_search_requests":4}}})"});
+
+    expect_eq(assembler.usage().web_searches, std::uint64_t{4}, "reported 4, asked for 1");
 }
 
 TEST_CASE("ClaudeStreamAssembler: consume keeps the container that a message delta names") {

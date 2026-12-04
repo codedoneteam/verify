@@ -69,7 +69,7 @@ TEST_CASE("Application: run serves a whole MCP session over the streams") {
         text_member(structured_content(member(replies[3], "result")), "job_id"),
         text_member(structured_content(member(replies[2], "result")), "job_id"),
         "the repeated request id finds the same job");
-    expect_eq(post.call_count(), 3U, "one paid review");
+    expect_eq(post.call_count(), 2U, "one paid review");
 }
 
 TEST_CASE("Application: run answers a malformed line with an error and keeps serving") {

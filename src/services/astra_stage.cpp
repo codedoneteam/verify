@@ -55,6 +55,7 @@ std::string AstraStage::run(const json::Object& input) const {
     const json::Value response = post_(
         PostRequest{
             .provider = models::Provider::OpenAI,
+            .stage = models::Stage::Astra,
             .url = std::string(kEndpoint),
             .body = boost::json::serialize(build_request(input)),
             .headers =
@@ -80,7 +81,7 @@ std::string AstraStage::run(const json::Object& input) const {
 json::Object AstraStage::build_request(const json::Object& input) const {
     return {
         {"model", config_.openai_model},
-        {"instructions", config_.astra_prompt},
+        {"instructions", config_.openai_prompt},
         {"input", boost::json::serialize(input)},
         {"store", false},
         {"stream", true},

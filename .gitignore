@@ -1,6 +1,9 @@
 # Secrets: verify.env and tunnel.env hold API keys. Copy the *.env.example templates and fill them in locally.
 *.env
 
+# The log of the requests to the providers (and its rotated copies)
+verify.log*
+
 # Build output: build.sh writes to build/, CLion to cmake-build-*/
 /build/
 /cmake-build-*/

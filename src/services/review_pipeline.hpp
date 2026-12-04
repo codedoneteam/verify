@@ -14,12 +14,12 @@
 
 namespace verify::services {
 
-/// The independent review of one answer, in four stages:
+/// The review of one answer, in three stages:
 ///
-///  1. Fable researches the question without ever seeing the answer;
-///  2. Fable critiques the answer against that research and the sources found so far;
-///  3. Astra arbitrates between the answer, the research and the critique;
-///  4. every link of Astra's answer is checked against the sources that were actually seen.
+///  1. Claude critiques the answer: it searches the web for the facts of the question, reads the
+///     sources and checks every claim of the answer against them;
+///  2. OpenAI arbitrates between the answer and the critique, and writes the final answer;
+///  3. every link of that answer is checked against the sources that were actually seen.
 ///
 /// Any failure ends the review: nothing is retried, no other model takes over, and a partial
 /// result is never presented as a checked one.

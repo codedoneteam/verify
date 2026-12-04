@@ -67,7 +67,7 @@ TEST_CASE("AstraStage: run asks for a streamed answer at maximum effort that is 
 
     const Value body = body_of(post.requests().at(0));
     expect_eq(text_member(body, "model"), "gpt-6.2-astra", "model");
-    expect_eq(text_member(body, "instructions"), "ASTRA PROMPT", "instructions");
+    expect_eq(text_member(body, "instructions"), "OPENAI PROMPT", "instructions");
     expect_eq(verify::json::member(body, "store"), Value(false), "store");
     expect_eq(verify::json::member(body, "stream"), Value(true), "stream");
     expect_eq(verify::json::member(body, "max_output_tokens"), Value(128000), "max_output_tokens");

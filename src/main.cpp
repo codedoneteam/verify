@@ -6,7 +6,7 @@
 #include "services/config_loader.hpp"
 #include "version.hpp"
 
-int main(int argc, char** argv) {  // NOLINT(misc-const-correctness): the standard form of main
+int main(int argc, char* const* argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::cout << "Verify " << verify::kVersion << '\n';
         return 0;

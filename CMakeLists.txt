@@ -22,10 +22,13 @@ add_library(verify_core
     # json: access to Boost.JSON values; boost_json_impl.cpp compiles the library once
     src/json/access.cpp
     src/json/boost_json_impl.cpp
+    # text: small functions on text
+    src/text/log_text.cpp
     # models: domain types, no JSON and no HTTP
     src/models/evidence_entry.cpp
     src/models/evidence_origin.cpp
     src/models/provider.cpp
+    src/models/rates.cpp
     src/models/review_input.cpp
     src/models/role.cpp
     src/models/stage.cpp
@@ -60,9 +63,14 @@ add_library(verify_core
     src/services/fable_response_reader.cpp
     src/services/fable_stage.cpp
     src/services/final_url_check.cpp
+    src/services/http_error.cpp
     src/services/http_post.cpp
     src/services/job_store.cpp
     src/services/open_ai_stream_assembler.cpp
+    src/services/provider_log.cpp
+    src/services/provider_records.cpp
+    src/services/read_usage.cpp
+    src/services/request_id.cpp
     src/services/review_pipeline.cpp
     src/services/sse_decoder.cpp
     src/services/url_validator.cpp
@@ -85,6 +93,7 @@ add_executable(verify-tests
     tests/support/cerr_capture.cpp
     tests/support/endpoint_stand.cpp
     tests/support/fake_post.cpp
+    tests/support/file_lines.cpp
     tests/support/gate.cpp
     tests/support/gated_post.cpp
     tests/support/json_builders.cpp
@@ -103,15 +112,20 @@ add_executable(verify-tests
     tests/application_test.cpp
     # text
     tests/text/blank_test.cpp
+    tests/text/identifier_test.cpp
+    tests/text/log_text_test.cpp
     # json
     tests/json/access_test.cpp
     # models
     tests/models/evidence_entry_test.cpp
     tests/models/evidence_origin_test.cpp
     tests/models/provider_test.cpp
+    tests/models/rate_card_test.cpp
+    tests/models/rates_test.cpp
     tests/models/review_input_test.cpp
     tests/models/role_test.cpp
     tests/models/stage_test.cpp
+    tests/models/usage_test.cpp
     # dto
     tests/dto/discover_result_test.cpp
     tests/dto/get_review_request_test.cpp
@@ -139,9 +153,14 @@ add_executable(verify-tests
     tests/services/fable_response_reader_test.cpp
     tests/services/fable_stage_test.cpp
     tests/services/final_url_check_test.cpp
+    tests/services/http_error_test.cpp
     tests/services/http_post_test.cpp
     tests/services/job_store_test.cpp
     tests/services/open_ai_stream_assembler_test.cpp
+    tests/services/provider_log_test.cpp
+    tests/services/provider_records_test.cpp
+    tests/services/read_usage_test.cpp
+    tests/services/request_id_test.cpp
     tests/services/review_pipeline_test.cpp
     tests/services/sse_decoder_test.cpp
     tests/services/url_validator_test.cpp

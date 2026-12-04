@@ -1,6 +1,9 @@
 #include "services/config_loader.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -12,6 +15,7 @@
 
 namespace {
 
+using mini_test::expect;
 using mini_test::expect_eq;
 using mini_test::expect_throws;
 using verify::models::Config;
@@ -20,11 +24,10 @@ using verify::test_support::LoaderEnvironment;
 using verify::test_support::ScopedCurrentPath;
 using verify::test_support::TempDir;
 
-/// Writes the three prompt files with distinct contents.
+/// Writes the two prompt files with distinct contents.
 void write_prompts(const TempDir& directory) {
-    directory.write("fable_research.txt", "RESEARCH");
-    directory.write("fable_critique.txt", "CRITIQUE");
-    directory.write("astra.txt", "ASTRA");
+    directory.write("claude_critique.txt", "CRITIQUE");
+    directory.write("openai.txt", "OPENAI");
 }
 
 TEST_CASE("load_config: reads the keys and the prompts and defaults everything else") {
@@ -36,14 +39,52 @@ TEST_CASE("load_config: reads the keys and the prompts and defaults everything e
 
     expect_eq(config.anthropic_key, "fake-anthropic-key", "anthropic key");
     expect_eq(config.openai_key, "fake-openai-key", "openai key");
-    expect_eq(config.research_prompt, "RESEARCH", "research prompt");
     expect_eq(config.critique_prompt, "CRITIQUE", "critique prompt");
-    expect_eq(config.astra_prompt, "ASTRA", "astra prompt");
+    expect_eq(config.openai_prompt, "OPENAI", "openai prompt");
     expect_eq(config.claude_model, "claude-fable-5-2", "claude model");
     expect_eq(config.openai_model, "gpt-6.2-astra", "openai model");
     expect_eq(config.search_tool, "web_search_20260318", "search tool");
     expect_eq(config.fetch_tool, "web_fetch_20260318", "fetch tool");
     expect_eq(config.stage_timeout, std::chrono::seconds(1800), "stage timeout");
+    expect_eq(config.log_file.string(), "verify.log", "log file");
+}
+
+/// A price in millionths of a dollar, so that tests compare whole numbers, not doubles.
+long long micro_dollars(double dollars) {
+    return std::llround(dollars * 1e6);
+}
+
+TEST_CASE("load_config: leaves the request as it always was until a variable says otherwise") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    const LoaderEnvironment environment(prompts.path());
+
+    const Config config = load_config();
+
+    expect_eq(config.claude_effort, "max", "effort");
+    expect(!config.search_max_uses.has_value(), "no cap on the searches");
+    expect(!config.fetch_max_uses.has_value(), "no cap on the fetches");
+    expect(!config.stage_token_budget.has_value(), "no token budget");
+}
+
+TEST_CASE("load_config: prices the two default models at their list prices") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    const LoaderEnvironment environment(prompts.path());
+
+    const Config config = load_config();
+
+    expect(config.rates.claude.has_value(), "Claude is priced");
+    expect(config.rates.openai.has_value(), "OpenAI is priced");
+    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 8'000'000, "Claude in");
+    expect_eq(
+        micro_dollars(config.rates.claude->output_per_million_tokens), 40'000'000, "Claude out");
+    expect_eq(
+        micro_dollars(config.rates.claude->per_thousand_searches), 10'000'000, "Claude searches");
+    expect_eq(micro_dollars(config.rates.openai->input_per_million_tokens), 8'000'000, "OpenAI in");
+    expect_eq(
+        micro_dollars(config.rates.openai->output_per_million_tokens), 40'000'000, "OpenAI out");
+    expect_eq(micro_dollars(config.rates.openai->per_thousand_searches), 0, "OpenAI searches");
 }
 
 TEST_CASE("load_config: takes every optional setting from its variable") {
@@ -55,6 +96,7 @@ TEST_CASE("load_config: takes every optional setting from its variable") {
     environment.set("CLAUDE_WEB_SEARCH_TOOL", "search-three");
     environment.set("CLAUDE_WEB_FETCH_TOOL", "fetch-four");
     environment.set("VERIFY_STAGE_TIMEOUT_SECONDS", "120");
+    environment.set("VERIFY_LOG_FILE", "/var/log/verify/other.log");
 
     const Config config = load_config();
 
@@ -63,6 +105,7 @@ TEST_CASE("load_config: takes every optional setting from its variable") {
     expect_eq(config.search_tool, "search-three", "search tool");
     expect_eq(config.fetch_tool, "fetch-four", "fetch tool");
     expect_eq(config.stage_timeout, std::chrono::seconds(120), "stage timeout");
+    expect_eq(config.log_file.string(), "/var/log/verify/other.log", "log file");
 }
 
 TEST_CASE("load_config: counts an empty variable as unset") {
@@ -71,11 +114,13 @@ TEST_CASE("load_config: counts an empty variable as unset") {
     LoaderEnvironment environment(prompts.path());
     environment.set("CLAUDE_MODEL", "");
     environment.set("VERIFY_STAGE_TIMEOUT_SECONDS", "");
+    environment.set("VERIFY_LOG_FILE", "");
 
     const Config config = load_config();
 
     expect_eq(config.claude_model, "claude-fable-5-2", "claude model");
     expect_eq(config.stage_timeout, std::chrono::seconds(1800), "stage timeout");
+    expect_eq(config.log_file.string(), "verify.log", "log file");
 }
 
 TEST_CASE("load_config: names the API key that is missing or empty") {
@@ -120,7 +165,7 @@ TEST_CASE("load_config: reports the Anthropic key before the OpenAI key") {
 }
 
 TEST_CASE("load_config: names the prompt file that is missing") {
-    const char* const names[] = {"fable_research.txt", "fable_critique.txt", "astra.txt"};
+    const char* const names[] = {"claude_critique.txt", "openai.txt"};
 
     for (const char* missing : names) {
         const TempDir prompts;
@@ -135,14 +180,28 @@ TEST_CASE("load_config: names the prompt file that is missing") {
     }
 }
 
-TEST_CASE("load_config: looks for the research prompt first") {
+TEST_CASE("load_config: looks for the critique prompt first") {
     const TempDir empty;
     const LoaderEnvironment environment(empty.path());
 
     expect_throws<std::runtime_error>(
         [] { static_cast<void>(load_config()); },
-        (empty.path() / "fable_research.txt").string(),
+        (empty.path() / "claude_critique.txt").string(),
         "nothing exists");
+}
+
+TEST_CASE("load_config: does not read the prompts of the stages that no longer exist") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    prompts.write("fable_research.txt", "");
+    prompts.write("fable_critique.txt", "OLD CRITIQUE");
+    prompts.write("astra.txt", "OLD ASTRA");
+    const LoaderEnvironment environment(prompts.path());
+
+    const Config config = load_config();
+
+    expect_eq(config.critique_prompt, "CRITIQUE", "critique prompt");
+    expect_eq(config.openai_prompt, "OPENAI", "openai prompt");
 }
 
 TEST_CASE("load_config: rejects a prompt that is blank or over 100000 bytes") {
@@ -159,7 +218,7 @@ TEST_CASE("load_config: rejects a prompt that is blank or over 100000 bytes") {
     for (const Case& test : cases) {
         const TempDir prompts;
         write_prompts(prompts);
-        prompts.write("astra.txt", test.content);
+        prompts.write("openai.txt", test.content);
         const LoaderEnvironment environment(prompts.path());
 
         expect_throws<std::runtime_error>(
@@ -170,28 +229,27 @@ TEST_CASE("load_config: rejects a prompt that is blank or over 100000 bytes") {
 TEST_CASE("load_config: accepts a prompt of exactly 100000 bytes") {
     const TempDir prompts;
     write_prompts(prompts);
-    prompts.write("astra.txt", std::string(100000, 'p'));
+    prompts.write("openai.txt", std::string(100000, 'p'));
     const LoaderEnvironment environment(prompts.path());
 
     const Config config = load_config();
 
-    expect_eq(config.astra_prompt.size(), 100000U, "prompt size");
+    expect_eq(config.openai_prompt.size(), 100000U, "prompt size");
 }
 
 TEST_CASE("load_config: reads the prompts from ./prompts when no directory is given") {
     const TempDir workdir;
     std::filesystem::create_directories(workdir.path() / "prompts");
-    workdir.write("prompts/fable_research.txt", "R-relative");
-    workdir.write("prompts/fable_critique.txt", "C-relative");
-    workdir.write("prompts/astra.txt", "A-relative");
+    workdir.write("prompts/claude_critique.txt", "C-relative");
+    workdir.write("prompts/openai.txt", "O-relative");
     LoaderEnvironment environment(workdir.path());
     environment.set("VERIFY_PROMPTS_DIR", std::nullopt);
     const ScopedCurrentPath in_workdir(workdir.path());
 
     const Config config = load_config();
 
-    expect_eq(config.research_prompt, "R-relative", "research prompt");
-    expect_eq(config.astra_prompt, "A-relative", "astra prompt");
+    expect_eq(config.critique_prompt, "C-relative", "critique prompt");
+    expect_eq(config.openai_prompt, "O-relative", "openai prompt");
 }
 
 TEST_CASE("load_config: accepts a stage timeout from 60 to 86400 seconds") {
@@ -237,6 +295,330 @@ TEST_CASE("load_config: rejects a stage timeout outside the range or not a plain
             [] { static_cast<void>(load_config()); },
             "VERIFY_STAGE_TIMEOUT_SECONDS must be 60..86400",
             text);
+    }
+}
+
+TEST_CASE(
+    "load_config: takes the effort, the tool caps and the token budget from their variables") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_EFFORT", "xhigh");
+    environment.set("CLAUDE_SEARCH_MAX_USES", "10");
+    environment.set("CLAUDE_FETCH_MAX_USES", "5");
+    environment.set("CLAUDE_STAGE_TOKEN_BUDGET", "200000");
+
+    const Config config = load_config();
+
+    expect_eq(config.claude_effort, "xhigh", "effort");
+    expect_eq(config.search_max_uses, std::optional<std::uint64_t>(10), "search cap");
+    expect_eq(config.fetch_max_uses, std::optional<std::uint64_t>(5), "fetch cap");
+    expect_eq(config.stage_token_budget, std::optional<std::uint64_t>(200000), "token budget");
+}
+
+TEST_CASE("load_config: counts an empty effort, cap or budget as unset") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_EFFORT", "");
+    environment.set("CLAUDE_SEARCH_MAX_USES", "");
+    environment.set("CLAUDE_FETCH_MAX_USES", "");
+    environment.set("CLAUDE_STAGE_TOKEN_BUDGET", "");
+
+    const Config config = load_config();
+
+    expect_eq(config.claude_effort, "max", "effort");
+    expect(!config.search_max_uses.has_value(), "search cap");
+    expect(!config.fetch_max_uses.has_value(), "fetch cap");
+    expect(!config.stage_token_budget.has_value(), "token budget");
+}
+
+TEST_CASE("load_config: accepts each effort the API knows and no other") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    for (const char* effort : {"low", "medium", "high", "xhigh", "max"}) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_EFFORT", effort);
+
+        expect_eq(load_config().claude_effort, effort, effort);
+    }
+
+    for (const char* effort : {"ultra", "MAX", "Max", "x-high", " max", "max ", "none", "1"}) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_EFFORT", effort);
+
+        expect_throws<std::runtime_error>(
+            [] { static_cast<void>(load_config()); },
+            "CLAUDE_EFFORT must be one of low, medium, high, xhigh, max",
+            effort);
+    }
+}
+
+TEST_CASE("load_config: accepts a tool cap from 1 to 1000 uses") {
+    struct Case {
+        const char* text;
+        std::uint64_t uses;
+    };
+    const Case cases[] = {{"1", 1}, {"2", 2}, {"10", 10}, {"999", 999}, {"1000", 1000}};
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const Case& test : cases) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_SEARCH_MAX_USES", test.text);
+        environment.set("CLAUDE_FETCH_MAX_USES", test.text);
+
+        const Config config = load_config();
+
+        expect_eq(config.search_max_uses, std::optional<std::uint64_t>(test.uses), test.text);
+        expect_eq(config.fetch_max_uses, std::optional<std::uint64_t>(test.uses), test.text);
+    }
+}
+
+TEST_CASE("load_config: rejects a tool cap outside the range or not a plain number") {
+    const char* const texts[] = {
+        "0",
+        "1001",
+        "-1",
+        "+5",
+        "abc",
+        "5 ",
+        " 5",
+        "5.0",
+        "1e2",
+        "0x10",
+        "99999999999999999999",
+        "٥",
+    };
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const char* name : {"CLAUDE_SEARCH_MAX_USES", "CLAUDE_FETCH_MAX_USES"}) {
+        for (const char* text : texts) {
+            LoaderEnvironment environment(prompts.path());
+            environment.set(name, text);
+
+            expect_throws<std::runtime_error>(
+                [] { static_cast<void>(load_config()); },
+                std::string(name) + " must be 1..1000",
+                std::string(name) + "=" + text);
+        }
+    }
+}
+
+TEST_CASE("load_config: accepts a token budget from 1000 to 1000000000") {
+    struct Case {
+        const char* text;
+        std::uint64_t tokens;
+    };
+    const Case cases[] = {
+        {"1000", 1000},
+        {"1001", 1001},
+        {"200000", 200000},
+        {"999999999", 999'999'999},
+        {"1000000000", 1'000'000'000},
+    };
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const Case& test : cases) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_STAGE_TOKEN_BUDGET", test.text);
+
+        expect_eq(
+            load_config().stage_token_budget, std::optional<std::uint64_t>(test.tokens), test.text);
+    }
+}
+
+TEST_CASE("load_config: rejects a token budget outside the range or not a plain number") {
+    const char* const texts[] = {
+        "999", "0", "1000000001", "-1000", "200k", "2e5", "200 000", "200000.0", "٢٠٠٠٠٠"};
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const char* text : texts) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_STAGE_TOKEN_BUDGET", text);
+
+        expect_throws<std::runtime_error>(
+            [] { static_cast<void>(load_config()); },
+            "CLAUDE_STAGE_TOKEN_BUDGET must be 1000..1000000000",
+            text);
+    }
+}
+
+TEST_CASE("load_config: takes the prices of a model from their variables") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_MODEL", "claude-haiku-5-5");
+    environment.set("OPENAI_MODEL", "gpt-6-luna");
+    environment.set("CLAUDE_INPUT_USD_PER_MTOK", "0.10");
+    environment.set("CLAUDE_OUTPUT_USD_PER_MTOK", "0.50");
+    environment.set("OPENAI_INPUT_USD_PER_MTOK", "0.1");
+    environment.set("OPENAI_OUTPUT_USD_PER_MTOK", "0.5");
+
+    const Config config = load_config();
+
+    expect(config.rates.claude.has_value() && config.rates.openai.has_value(), "both priced");
+    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 100'000, "Claude in");
+    expect_eq(micro_dollars(config.rates.claude->output_per_million_tokens), 500'000, "Claude out");
+    expect_eq(micro_dollars(config.rates.openai->input_per_million_tokens), 100'000, "OpenAI in");
+    expect_eq(micro_dollars(config.rates.openai->output_per_million_tokens), 500'000, "OpenAI out");
+}
+
+TEST_CASE(
+    "load_config: charges Claude's searches at ten dollars a thousand unless told otherwise") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_MODEL", "claude-haiku-5-5");
+    environment.set("CLAUDE_INPUT_USD_PER_MTOK", "0.10");
+    environment.set("CLAUDE_OUTPUT_USD_PER_MTOK", "0.50");
+
+    expect_eq(
+        micro_dollars(load_config().rates.claude->per_thousand_searches),
+        10'000'000,
+        "the default fee");
+
+    environment.set("CLAUDE_SEARCH_USD_PER_1000", "7.5");
+
+    expect_eq(
+        micro_dollars(load_config().rates.claude->per_thousand_searches),
+        7'500'000,
+        "the fee that was given");
+}
+
+TEST_CASE("load_config: lets the search fee change that of the default model too") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_SEARCH_USD_PER_1000", "0");
+
+    const Config config = load_config();
+
+    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 8'000'000, "input");
+    expect_eq(micro_dollars(config.rates.claude->per_thousand_searches), 0, "searches");
+}
+
+TEST_CASE("load_config: does not guess the price of a model that is not the default") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_MODEL", "claude-haiku-5-5");
+    environment.set("OPENAI_MODEL", "gpt-6-luna");
+
+    const Config config = load_config();
+
+    expect(!config.rates.claude.has_value(), "no prices for Claude's other model");
+    expect(!config.rates.openai.has_value(), "no prices for OpenAI's other model");
+}
+
+TEST_CASE("load_config: prices one provider without the other") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("CLAUDE_MODEL", "claude-haiku-5-5");
+
+    const Config config = load_config();
+
+    expect(!config.rates.claude.has_value(), "Claude's other model has no prices");
+    expect(config.rates.openai.has_value(), "OpenAI's default model has its list prices");
+}
+
+TEST_CASE("load_config: wants the two token prices of a provider together") {
+    struct Case {
+        const char* variable;
+        const char* message;
+    };
+    const Case cases[] = {
+        {"CLAUDE_INPUT_USD_PER_MTOK",
+         "CLAUDE_INPUT_USD_PER_MTOK and CLAUDE_OUTPUT_USD_PER_MTOK must be given together"},
+        {"CLAUDE_OUTPUT_USD_PER_MTOK",
+         "CLAUDE_INPUT_USD_PER_MTOK and CLAUDE_OUTPUT_USD_PER_MTOK must be given together"},
+        {"OPENAI_INPUT_USD_PER_MTOK",
+         "OPENAI_INPUT_USD_PER_MTOK and OPENAI_OUTPUT_USD_PER_MTOK must be given together"},
+        {"OPENAI_OUTPUT_USD_PER_MTOK",
+         "OPENAI_INPUT_USD_PER_MTOK and OPENAI_OUTPUT_USD_PER_MTOK must be given together"},
+    };
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const Case& test : cases) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set(test.variable, "1.5");
+
+        expect_throws<std::runtime_error>(
+            [] { static_cast<void>(load_config()); }, test.message, test.variable);
+    }
+}
+
+TEST_CASE("load_config: accepts a price of digits with an optional fraction up to 100000") {
+    struct Case {
+        const char* text;
+        long long micro;
+    };
+    const Case cases[] = {
+        {"0", 0},
+        {"8", 8'000'000},
+        {"0.10", 100'000},
+        {"40.0", 40'000'000},
+        {"0.000001", 1},
+        {"100000", 100'000'000'000},
+        {"100000.0", 100'000'000'000},
+    };
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const Case& test : cases) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("CLAUDE_INPUT_USD_PER_MTOK", test.text);
+        environment.set("CLAUDE_OUTPUT_USD_PER_MTOK", "1");
+
+        expect_eq(
+            micro_dollars(load_config().rates.claude->input_per_million_tokens),
+            test.micro,
+            test.text);
+    }
+}
+
+TEST_CASE("load_config: rejects a price that is not a plain non-negative decimal number") {
+    const char* const texts[] = {
+        "-1",
+        "+1",
+        "abc",
+        ".5",
+        "5.",
+        "1,5",
+        "1e3",
+        "0x10",
+        "nan",
+        "inf",
+        " 5",
+        "5 ",
+        "100001",
+        "100000.01",
+        "1.2.3",
+        "٥",
+    };
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const char* name :
+         {"CLAUDE_INPUT_USD_PER_MTOK",
+          "CLAUDE_OUTPUT_USD_PER_MTOK",
+          "CLAUDE_SEARCH_USD_PER_1000",
+          "OPENAI_INPUT_USD_PER_MTOK",
+          "OPENAI_OUTPUT_USD_PER_MTOK"}) {
+        for (const char* text : texts) {
+            LoaderEnvironment environment(prompts.path());
+            environment.set(name, text);
+
+            expect_throws<std::runtime_error>(
+                [] { static_cast<void>(load_config()); },
+                std::string(name) + " must be a price in US dollars, from 0 to 100000",
+                std::string(name) + "=" + text);
+        }
     }
 }
 

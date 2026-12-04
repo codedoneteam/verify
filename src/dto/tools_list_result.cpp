@@ -8,8 +8,8 @@ namespace {
 // Both tools declare the `noauth` scheme: who may call them is decided by the tunnel, not here.
 constexpr const char* kReviewAnswerTool =
     R"json({"name":"review_answer","description":"Only on explicit user request (???): )json"
-    R"json(starts one paid review of the original question and answer using two Claude )json"
-    R"json(Fable passes, mandatory native Web Search and OpenAI Astra. If status is )json"
+    R"json(starts one paid review of the original question and answer: a Claude critique )json"
+    R"json(with mandatory native Web Search, then OpenAI arbitration. If status is )json"
     R"json(pending, use get_review with job_id; do not start another review.",)json"
     R"json("inputSchema":{"type":"object","properties":{"question":{"type":"string"},)json"
     R"json("answer":{"type":"string"},"context":{"type":"array","items":{"type":"object",)json"

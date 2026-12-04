@@ -7,6 +7,7 @@
 
 #include "json/access.hpp"
 #include "models/provider.hpp"
+#include "models/stage.hpp"
 
 namespace verify::services {
 
@@ -15,6 +16,8 @@ using Headers = std::vector<std::string>;
 /// One POST request to a provider.
 struct PostRequest {
     models::Provider provider{models::Provider::Claude};
+    /// The review stage the request is made for; it only labels the log.
+    models::Stage stage{models::Stage::Critique};
     std::string url;
     std::string body;
     Headers headers;

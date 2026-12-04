@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 #include "json/access.hpp"
@@ -23,6 +24,10 @@ inline constexpr std::string_view kFactsUrl = "https://example.org/facts";
 
 /// `reply` as a paused turn that continues in the container `container_id`.
 [[nodiscard]] json::Value paused_reply(json::Value reply, std::string_view container_id);
+
+/// `reply` with the given tokens in its usage; its other counters stay.
+[[nodiscard]] json::Value with_tokens(
+    json::Value reply, std::uint64_t input_tokens, std::uint64_t output_tokens);
 
 /// `reply` with one more content block at the end.
 [[nodiscard]] json::Value with_block(json::Value reply, json::Value block);

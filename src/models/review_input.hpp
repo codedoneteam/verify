@@ -18,10 +18,10 @@ inline constexpr std::size_t kMinEchoCheckBytes = 80;
 /// The question and answer to review, with the earlier messages the question may depend on.
 ///
 /// Every constructed object respects the size limits, and no assistant message of the context
-/// repeats the answer: the first review pass must not see it.
+/// repeats the answer, which has a field of its own.
 class ReviewInput {
 public:
-    /// @throws InvalidInput when a size limit or the independence rule is violated.
+    /// @throws InvalidInput when a size limit is exceeded or the context repeats the answer.
     ReviewInput(
         std::string question,
         std::string answer,

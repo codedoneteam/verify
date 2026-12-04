@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
 
 #include "json/access.hpp"
+#include "models/usage.hpp"
 
 namespace verify::services {
 
@@ -22,6 +24,11 @@ public:
     /// @throws MalformedStream when the stream ended before `message_stop`.
     [[nodiscard]] json::Value finish();
 
+    /// What the events so far say the request used, also when the stream breaks off: the tokens of
+    /// the latest usage report and at least as many web searches as the model has been seen to ask
+    /// for. The output tokens are only a lower bound until `message_delta`, which comes last.
+    [[nodiscard]] models::Usage usage() const;
+
 private:
     void on_message_start(const json::Value& event);
     void on_block_start(const json::Value& event);
@@ -36,6 +43,7 @@ private:
     json::Array blocks_;
     std::map<std::size_t, std::string> input_parts_;  ///< Partial tool input per open block.
     std::set<std::size_t> open_blocks_;
+    std::uint64_t searches_asked_{0};  ///< `web_search` tool calls that have started.
     bool started_{false};
     bool finished_{false};
 };

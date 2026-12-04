@@ -13,7 +13,7 @@ enum class JobState : std::uint8_t { Pending, Completed, Failed };
 struct JobStatus {
     JobState state{JobState::Pending};
     std::string job_id;
-    Stage stage{Stage::Research};  ///< The running stage, or the one that finished or failed.
+    Stage stage{Stage::Critique};  ///< The running stage, or the one that finished or failed.
     std::string final_answer;      ///< Set when the job is completed.
     std::string error_code;        ///< Set when the job failed.
     std::string error_message;     ///< Set when the job failed.

@@ -86,7 +86,7 @@ TEST_CASE("require_known_urls: accepts a known link that itself ends in punctuat
 TEST_CASE("require_known_urls: refuses a link that is not a known source") {
     const EvidenceRegistry registry = registry_of({"https://example.org/a"});
     std::string code;
-    Stage stage = Stage::Research;
+    Stage stage = Stage::Critique;
 
     try {
         require_known_urls("[fake](https://evil.example/)", registry);

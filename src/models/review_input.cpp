@@ -13,7 +13,8 @@ bool is_valid_text(std::string_view text) {
     return !text::is_blank(text) && text.size() <= kMaxTextBytes;
 }
 
-/// A message that repeats the answer would hand it to the first, independent pass.
+/// A message that repeats the answer would send it twice to a paid model: the answer has a field
+/// of its own.
 bool repeats_answer(const ContextMessage& message, std::string_view answer) {
     if (message.role != Role::Assistant) {
         return false;
@@ -29,8 +30,7 @@ void check_context(const std::vector<ContextMessage>& context, std::string_view 
             throw InvalidInput("Invalid context role or content");
         }
         if (repeats_answer(message, answer)) {
-            throw InvalidInput(
-                "Exclude current answer from context to keep first pass independent");
+            throw InvalidInput("Exclude current answer from context: it has its own field");
         }
         total_bytes += message.content.size();
         if (total_bytes > kMaxContextBytes) {

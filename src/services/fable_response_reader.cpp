@@ -7,14 +7,20 @@
 
 #include "models/evidence_origin.hpp"
 #include "models/failure.hpp"
+#include "services/read_usage.hpp"
+#include "text/identifier.hpp"
 
 namespace verify::services {
 namespace {
 
 using models::EvidenceOrigin;
 
-/// Fetch errors that only mean one page could not be read.
-constexpr std::array<std::string_view, 7> kUnavailablePageCodes = {
+/// What a tool says when the cap `max_uses` is reached. It is the cap doing its work, not a failure
+/// of the tool: the model gets the refusal as the result of the call, and the turn goes on.
+constexpr std::string_view kLimitReachedCode = "max_uses_exceeded";
+
+/// Fetch errors that only mean one page could not be read, the refusal of the cap included.
+constexpr std::array<std::string_view, 8> kUnavailablePageCodes = {
     "url_not_accessible",
     "url_not_allowed",
     "unsupported_content_type",
@@ -22,7 +28,18 @@ constexpr std::array<std::string_view, 7> kUnavailablePageCodes = {
     "url_too_long",
     "url_not_in_prior_context",
     "invalid_tool_input",
+    kLimitReachedCode,
 };
+
+/// The message of a failure, and the error code of the tool when it is an identifier: a plain
+/// identifier such as `too_many_requests` cannot carry content, so it may be repeated.
+std::string with_code(std::string_view message, const std::string& code) {
+    std::string text(message);
+    if (text::is_identifier(code)) {
+        text += ": " + code;
+    }
+    return text;
+}
 
 bool is_unavailable_page(std::string_view code) {
     return std::ranges::find(kUnavailablePageCodes, code) != kUnavailablePageCodes.end();
@@ -34,11 +51,7 @@ FableResponseReader::FableResponseReader(models::Stage stage, EvidenceRegistry& 
     : stage_(stage), evidence_(evidence) {}
 
 void FableResponseReader::read(const json::Value& response) {
-    const json::Value& usage = json::member(response, "usage");
-    const json::Value& counters = json::member(usage, "server_tool_use");
-    usage_.web_searches += json::unsigned_number(json::member(counters, "web_search_requests"));
-    usage_.input_tokens += json::unsigned_number(json::member(usage, "input_tokens"));
-    usage_.output_tokens += json::unsigned_number(json::member(usage, "output_tokens"));
+    usage_ += read_usage(json::member(response, "usage"));
 
     const json::Value& content = json::member(response, "content");
     if (!content.is_array()) {
@@ -114,8 +127,8 @@ void FableResponseReader::read_document_citation(const json::Value& citation) {
 void FableResponseReader::read_search_result(const json::Value& block) {
     const json::Value& hits = json::member(block, "content");
     if (!hits.is_array()) {
-        throw models::Failure(
-            stage_, "WEB_SEARCH_FAILED", "Mandatory native Web Search returned an error");
+        read_search_error(hits);
+        return;
     }
     for (const json::Value& hit : hits.as_array()) {
         if (json::text_member(hit, "type") != "web_search_result") {
@@ -134,6 +147,21 @@ void FableResponseReader::read_search_result(const json::Value& block) {
         throw models::Failure(stage_, "INVALID_RESPONSE", "Web Search result lacks tool_use_id");
     }
     search_ids_.insert(std::move(id));
+}
+
+/// A search that returned an error where its hits should be. Only the refusal of the cap `max_uses`
+/// is tolerated: it is counted, and the evidence is that much poorer. Any other error ends the
+/// stage.
+void FableResponseReader::read_search_error(const json::Value& error) {
+    const std::string code = json::text_member(error, "error_code");
+    if (code == kLimitReachedCode) {
+        ++refused_searches_;
+        return;
+    }
+    throw models::Failure(
+        stage_,
+        "WEB_SEARCH_FAILED",
+        with_code("Mandatory native Web Search returned an error", code));
 }
 
 void FableResponseReader::read_fetch_result(const json::Value& result) {
@@ -168,7 +196,9 @@ void FableResponseReader::read_fetch_error(const json::Value& result) {
     const std::string code = json::text_member(result, "error_code");
     if (!is_unavailable_page(code)) {
         throw models::Failure(
-            stage_, "WEB_FETCH_FAILED", "Native Web Fetch returned a service or protocol error");
+            stage_,
+            "WEB_FETCH_FAILED",
+            with_code("Native Web Fetch returned a service or protocol error", code));
     }
     unavailable_.emplace_back(code);
 }

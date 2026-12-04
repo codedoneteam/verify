@@ -82,8 +82,8 @@ TEST_CASE(
 
 TEST_CASE("JobStatusResult: from_status names the stage the way the protocol does") {
     expect_eq(
-        JobStatusResult::from_status(status_of(JobState::Pending, Stage::Research)).stage,
-        "fable_research",
+        JobStatusResult::from_status(status_of(JobState::Pending, Stage::Critique)).stage,
+        "fable_critique",
         "stage");
 }
 

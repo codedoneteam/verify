@@ -4,7 +4,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "models/stage.hpp"
 #include "services/job_store.hpp"
 #include "services/review_pipeline.hpp"
 #include "support/await_job.hpp"
@@ -54,7 +53,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle reports a completed review with the answ
     expect_eq(result_text(result), "Eight planets.", "text");
     expect_eq(text_member(structured_content(result), "status"), "completed", "status");
     expect_eq(text_member(structured_content(result), "stage"), "validation", "stage");
-    expect_eq(stand.post().call_count(), 3U, "upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "upstream calls");
 }
 
 TEST_CASE(
@@ -96,7 +95,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle reports a failed review with its stage a
     expect_eq(
         member(structured_content(result), "error"),
         parse(
-            R"({"stage":"fable_research","code":"HTTP_429","message":"fake upstream failure HTTP_429"})"),
+            R"({"stage":"fable_critique","code":"HTTP_429","message":"fake upstream failure HTTP_429"})"),
         "error");
 }
 
@@ -112,7 +111,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle answers pending while the review is stil
     expect_eq(
         member(structured_content(result), "retry_after_seconds"), Value(10), "retry interval");
     expect_eq(text_member(structured_content(result), "status"), "pending", "status");
-    expect_eq(text_member(structured_content(result), "stage"), "fable_research", "stage");
+    expect_eq(text_member(structured_content(result), "stage"), "fable_critique", "stage");
     gate.open();
     static_cast<void>(await_job(stand.jobs(), text_member(structured_content(result), "job_id")));
 }
@@ -170,7 +169,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle returns the stored result for a repeated
         text_member(structured_content(second), "job_id"),
         text_member(structured_content(first), "job_id"),
         "same job");
-    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
 }
 
 TEST_CASE("ReviewAnswerEndpoint: handle rejects a request id that belongs to other content") {
@@ -184,7 +183,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle rejects a request id that belongs to oth
 
     expect(is_error(result), "flagged as an error");
     expect_eq(result_text(result), "request_id already used for different input", "text");
-    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
 }
 
 TEST_CASE("ReviewAnswerEndpoint: handle shows the text of a runtime error to the client") {

@@ -117,7 +117,7 @@ StartResult JobStore::launch(models::ReviewInput input, TimePoint now) {
     while (jobs_.contains(id)) {
         id = random_job_id();
     }
-    auto stage = std::make_shared<std::atomic<models::Stage>>(models::Stage::Research);
+    auto stage = std::make_shared<std::atomic<models::Stage>>(models::Stage::Critique);
     std::shared_future<std::string> result =
         std::async(std::launch::async, [pipeline = &pipeline_, input, stage] {
             return pipeline->review(input, [stage](models::Stage next) { stage->store(next); });

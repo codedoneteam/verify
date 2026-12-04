@@ -1,7 +1,6 @@
 #include "endpoints/get_review_endpoint.hpp"
 
 #include <chrono>
-#include <stdexcept>
 #include <string>
 
 #include "support/await_job.hpp"
@@ -70,7 +69,7 @@ TEST_CASE("GetReviewEndpoint: handle reports a finished review again, without a 
 
     expect(!is_error(result), "not an error");
     expect_eq(result_text(result), "Eight planets.", "text");
-    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
 }
 
 TEST_CASE("GetReviewEndpoint: handle reports a running review as pending") {

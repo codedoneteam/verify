@@ -1,6 +1,5 @@
 #include "support/provider_replies.hpp"
 
-#include <string>
 #include <utility>
 
 namespace verify::test_support {
@@ -56,6 +55,14 @@ json::Value with_stop_reason(json::Value reply, std::string_view stop_reason) {
 json::Value paused_reply(json::Value reply, std::string_view container_id) {
     reply = with_stop_reason(std::move(reply), "pause_turn");
     reply.as_object()["container"] = json::Object{{"id", container_id}};
+    return reply;
+}
+
+json::Value with_tokens(
+    json::Value reply, std::uint64_t input_tokens, std::uint64_t output_tokens) {
+    json::Object& usage = reply.as_object().at("usage").as_object();
+    usage["input_tokens"] = input_tokens;
+    usage["output_tokens"] = output_tokens;
     return reply;
 }
 

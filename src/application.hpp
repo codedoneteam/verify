@@ -7,7 +7,6 @@
 #include "endpoints/review_answer_endpoint.hpp"
 #include "models/config.hpp"
 #include "services/curl_global.hpp"
-#include "services/http_post.hpp"
 #include "services/job_store.hpp"
 #include "services/post_request.hpp"
 #include "services/review_pipeline.hpp"
@@ -18,9 +17,10 @@ namespace verify {
 /// STDIO transport.
 class Application {
 public:
-    /// `post` is the transport to the providers; tests replace it so that nothing is paid for.
+    /// `post` is the transport to the providers; tests replace it so that nothing is paid for. By
+    /// default it is `http_post`, with every request recorded in the log file of `config`.
     /// @throws std::runtime_error when libcurl cannot be initialized.
-    explicit Application(models::Config config, services::PostFunction post = services::http_post);
+    explicit Application(const models::Config& config, services::PostFunction post = {});
 
     Application(const Application&) = delete;
     Application& operator=(const Application&) = delete;

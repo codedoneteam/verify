@@ -1,10 +1,12 @@
 #include "services/claude_stream_assembler.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 #include <utility>
 
 #include "services/malformed_stream.hpp"
+#include "services/read_usage.hpp"
 
 namespace verify::services {
 namespace {
@@ -76,6 +78,15 @@ json::Value ClaudeStreamAssembler::finish() {
     return json::Value(std::move(message_));  // NOLINT(modernize-return-braced-init-list)
 }
 
+models::Usage ClaudeStreamAssembler::usage() const {
+    models::Usage usage;
+    if (const json::Value* reported = message_.if_contains("usage"); reported != nullptr) {
+        usage = read_usage(*reported);
+    }
+    usage.web_searches = std::max(usage.web_searches, searches_asked_);
+    return usage;
+}
+
 void ClaudeStreamAssembler::on_message_start(const json::Value& event) {
     const json::Value& message = json::member(event, "message");
     if (started_ || !message.is_object()) {
@@ -93,6 +104,10 @@ void ClaudeStreamAssembler::on_block_start(const json::Value& event) {
     const json::Value& block = json::member(event, "content_block");
     if (index != blocks_.size() || !block.is_object()) {
         throw MalformedStream();
+    }
+    if (json::text_member(block, "type") == "server_tool_use" &&
+        json::text_member(block, "name") == "web_search") {
+        ++searches_asked_;
     }
     blocks_.push_back(block);
     open_blocks_.insert(index);

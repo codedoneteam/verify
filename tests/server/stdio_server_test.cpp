@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <optional>
 #include <sstream>
-#include <streambuf>
 #include <string>
 #include <utility>
 #include <vector>

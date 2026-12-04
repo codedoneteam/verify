@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include <boost/json.hpp>
+
 #include "models/stage.hpp"
 #include "services/evidence_registry.hpp"
 #include "support/json_builders.hpp"
@@ -47,9 +49,23 @@ Value response_with(std::string_view blocks) {
         std::string(R"({"stop_reason":"end_turn","content":)") + std::string(blocks) + "}");
 }
 
+/// A response whose only content is a web search that came back with the error `code`.
+Value search_error_response(std::string_view code) {
+    return response_with(
+        R"([{"type":"web_search_tool_result","tool_use_id":"s","content":{"type":"web_search_tool_result_error","error_code":)" +
+        boost::json::serialize(boost::json::string(code)) + "}}]");
+}
+
+/// A response whose only content is a web fetch that came back with the error `code`.
+Value fetch_error_response(std::string_view code) {
+    return response_with(
+        R"([{"type":"web_fetch_tool_result","content":{"type":"web_fetch_tool_result_error","error_code":)" +
+        boost::json::serialize(boost::json::string(code)) + "}}]");
+}
+
 TEST_CASE("FableResponseReader: read appends the text of every text block to the report") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(
         response_with(R"([{"type":"text","text":"first"},{"type":"text","text":"second"}])"));
@@ -60,7 +76,7 @@ TEST_CASE("FableResponseReader: read appends the text of every text block to the
 
 TEST_CASE("FableResponseReader: read sums the usage of all responses") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
     const Value response = parse(
         R"({"content":[],"usage":{"server_tool_use":{"web_search_requests":2},"input_tokens":100,"output_tokens":50}})");
 
@@ -78,7 +94,7 @@ TEST_CASE("FableResponseReader: read refuses a response without a content array"
 
     for (const char* text : responses) {
         EvidenceRegistry registry;
-        FableResponseReader reader(Stage::Research, registry);
+        FableResponseReader reader(Stage::Critique, registry);
 
         const auto failure = failure_of([&] { reader.read(parse(text)); });
 
@@ -97,7 +113,7 @@ TEST_CASE("FableResponseReader: read reports a failure with the stage it was mad
 
 TEST_CASE("FableResponseReader: read records the hits of a search with their snippet and age") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(response_with(
         R"([{"type":"web_search_tool_result","tool_use_id":"s1","content":[
@@ -115,7 +131,7 @@ TEST_CASE("FableResponseReader: read records the hits of a search with their sni
 
 TEST_CASE("FableResponseReader: read counts a search that found nothing as successful") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(fable_reply_without_hits());
 
@@ -125,7 +141,7 @@ TEST_CASE("FableResponseReader: read counts a search that found nothing as succe
 
 TEST_CASE("FableResponseReader: read counts searches by their id") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(fable_reply("one", "s1"));
     reader.read(fable_reply("two", "s1"));
@@ -137,7 +153,7 @@ TEST_CASE("FableResponseReader: read counts searches by their id") {
 
 TEST_CASE("FableResponseReader: read refuses a web search that returned an error") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     const auto failure = failure_of([&] {
         reader.read(response_with(
@@ -148,9 +164,77 @@ TEST_CASE("FableResponseReader: read refuses a web search that returned an error
     expect_eq(reader.successful_searches(), 0U, "no successful search");
 }
 
+TEST_CASE("FableResponseReader: read refuses every other error of a web search, naming its code") {
+    const char* const codes[] = {
+        "too_many_requests",
+        "invalid_tool_input",
+        "query_too_long",
+        "request_too_large",
+        "unavailable",
+    };
+
+    for (const char* code : codes) {
+        EvidenceRegistry registry;
+        FableResponseReader reader(Stage::Critique, registry);
+
+        const auto failure = failure_of([&] { reader.read(search_error_response(code)); });
+
+        expect_eq(failure.code, "WEB_SEARCH_FAILED", code);
+        expect_eq(
+            std::string(failure.what()),
+            std::string("Mandatory native Web Search returned an error: ") + code,
+            code);
+    }
+}
+
+TEST_CASE(
+    "FableResponseReader: read repeats the error code of a search only when it is an identifier") {
+    const std::string codes[] = {
+        "",
+        "Too Many Requests",
+        "UNAVAILABLE",
+        "with\nnewline",
+        "sentence, with punctuation",
+        std::string(41, 'a')};
+
+    for (const std::string& code : codes) {
+        EvidenceRegistry registry;
+        FableResponseReader reader(Stage::Critique, registry);
+
+        const auto failure = failure_of([&] { reader.read(search_error_response(code)); });
+
+        expect_eq(
+            std::string(failure.what()), "Mandatory native Web Search returned an error", code);
+    }
+}
+
+TEST_CASE("FableResponseReader: read counts a search that the cap refused and goes on") {
+    EvidenceRegistry registry;
+    FableResponseReader reader(Stage::Critique, registry);
+
+    reader.read(with_block(
+        fable_reply(),
+        parse(
+            R"({"type":"web_search_tool_result","tool_use_id":"s2","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}})")));
+
+    expect_eq(reader.refused_searches(), 1U, "refused");
+    expect_eq(reader.successful_searches(), 1U, "the search before the refusal still counts");
+}
+
+TEST_CASE("FableResponseReader: read does not count a refused search as a successful one") {
+    EvidenceRegistry registry;
+    FableResponseReader reader(Stage::Critique, registry);
+
+    reader.read(search_error_response("max_uses_exceeded"));
+    reader.read(search_error_response("max_uses_exceeded"));
+
+    expect_eq(reader.refused_searches(), 2U, "refused");
+    expect_eq(reader.successful_searches(), 0U, "successful");
+}
+
 TEST_CASE("FableResponseReader: read refuses a search hit of an unexpected kind") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     const auto failure = failure_of([&] {
         reader.read(response_with(
@@ -162,7 +246,7 @@ TEST_CASE("FableResponseReader: read refuses a search hit of an unexpected kind"
 
 TEST_CASE("FableResponseReader: read refuses a search result that cannot be told from another") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     const auto failure = failure_of(
         [&] { reader.read(response_with(R"([{"type":"web_search_tool_result","content":[]}])")); });
@@ -172,7 +256,7 @@ TEST_CASE("FableResponseReader: read refuses a search result that cannot be told
 
 TEST_CASE("FableResponseReader: read records fetched text with the time it was retrieved") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(with_block(
         parse(R"({"content":[]})"),
@@ -188,7 +272,7 @@ TEST_CASE("FableResponseReader: read records fetched text with the time it was r
 
 TEST_CASE("FableResponseReader: read records a fetched document without text as a document") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(response_with(
         R"([{"type":"web_fetch_tool_result","content":{"type":"web_fetch_result","url":"https://example.org/doc.pdf",
@@ -208,11 +292,12 @@ TEST_CASE("FableResponseReader: read notes a page that could not be fetched and 
         "url_too_long",
         "url_not_in_prior_context",
         "invalid_tool_input",
+        "max_uses_exceeded",
     };
 
     for (const char* code : codes) {
         EvidenceRegistry registry;
-        FableResponseReader reader(Stage::Research, registry);
+        FableResponseReader reader(Stage::Critique, registry);
 
         reader.read(response_with((
             std::string(
@@ -229,7 +314,7 @@ TEST_CASE("FableResponseReader: read refuses a fetch error that is not about one
 
     for (const char* code : codes) {
         EvidenceRegistry registry;
-        FableResponseReader reader(Stage::Research, registry);
+        FableResponseReader reader(Stage::Critique, registry);
 
         const auto failure = failure_of([&] {
             reader.read(response_with((
@@ -242,9 +327,32 @@ TEST_CASE("FableResponseReader: read refuses a fetch error that is not about one
     }
 }
 
+TEST_CASE("FableResponseReader: read names the code of a fetch error that it refuses") {
+    struct Case {
+        const char* code;
+        const char* message;
+    };
+    const Case cases[] = {
+        {"too_many_requests",
+         "Native Web Fetch returned a service or protocol error: too_many_requests"},
+        {"unavailable", "Native Web Fetch returned a service or protocol error: unavailable"},
+        {"", "Native Web Fetch returned a service or protocol error"},
+        {"URL_NOT_ACCESSIBLE", "Native Web Fetch returned a service or protocol error"},
+    };
+
+    for (const Case& test : cases) {
+        EvidenceRegistry registry;
+        FableResponseReader reader(Stage::Critique, registry);
+
+        const auto failure = failure_of([&] { reader.read(fetch_error_response(test.code)); });
+
+        expect_eq(std::string(failure.what()), test.message, test.code);
+    }
+}
+
 TEST_CASE("FableResponseReader: read refuses a fetch result of an unexpected kind") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     const auto failure = failure_of([&] {
         reader.read(
@@ -256,7 +364,7 @@ TEST_CASE("FableResponseReader: read refuses a fetch result of an unexpected kin
 
 TEST_CASE("FableResponseReader: read refuses an explicit error of any other server tool") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     const auto failure = failure_of([&] {
         reader.read(response_with(
@@ -269,7 +377,7 @@ TEST_CASE("FableResponseReader: read refuses an explicit error of any other serv
 TEST_CASE(
     "FableResponseReader: read ignores tool results without an error and blocks of other kinds") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(response_with(
         R"([{"type":"code_execution_tool_result","content":{"type":"code_execution_result"}},
@@ -283,7 +391,7 @@ TEST_CASE(
 
 TEST_CASE("FableResponseReader: read records a web citation as a source with its cited text") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(fable_reply());
 
@@ -298,7 +406,7 @@ TEST_CASE("FableResponseReader: read records a web citation as a source with its
 
 TEST_CASE("FableResponseReader: read ignores a web citation that names no URL") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(response_with(
         R"([{"type":"text","text":"t","citations":[{"type":"web_search_result_location","title":"T","cited_text":"c"}]}])"));
@@ -311,7 +419,7 @@ TEST_CASE("FableResponseReader: read resolves a document citation through the fe
 
     for (const char* kind : kinds) {
         EvidenceRegistry registry;
-        FableResponseReader reader(Stage::Research, registry);
+        FableResponseReader reader(Stage::Critique, registry);
         reader.read(with_block(
             parse(R"({"content":[]})"),
             fetch_result_block("https://example.org/doc", "Doc", "Document text")));
@@ -345,7 +453,7 @@ TEST_CASE("FableResponseReader: read ignores a document citation that does not m
 
     for (const Case& test : cases) {
         EvidenceRegistry registry;
-        FableResponseReader reader(Stage::Research, registry);
+        FableResponseReader reader(Stage::Critique, registry);
         reader.read(with_block(
             parse(R"({"content":[]})"),
             fetch_result_block("https://example.org/doc", "Doc", "Document text")));
@@ -362,7 +470,7 @@ TEST_CASE("FableResponseReader: read ignores a document citation that does not m
 
 TEST_CASE("FableResponseReader: read does not resolve a document citation before any fetch") {
     EvidenceRegistry registry;
-    FableResponseReader reader(Stage::Research, registry);
+    FableResponseReader reader(Stage::Critique, registry);
 
     reader.read(with_block(parse(R"({"content":[]})"), document_citation_block(0, "Doc", "text")));
 
