@@ -1,0 +1,40 @@
+#include "support/loader_environment.hpp"
+
+#include <array>
+#include <string_view>
+#include <utility>
+
+namespace verify::test_support {
+namespace {
+
+constexpr std::array<std::string_view, 5> kOptionalVariables = {
+    "CLAUDE_MODEL",
+    "OPENAI_MODEL",
+    "CLAUDE_WEB_SEARCH_TOOL",
+    "CLAUDE_WEB_FETCH_TOOL",
+    "VERIFY_STAGE_TIMEOUT_SECONDS",
+};
+
+}  // namespace
+
+LoaderEnvironment::LoaderEnvironment(const std::filesystem::path& prompts_directory) {
+    set("ANTHROPIC_API_KEY", "fake-anthropic-key");
+    set("OPENAI_API_KEY", "fake-openai-key");
+    set("VERIFY_PROMPTS_DIR", prompts_directory.string());
+    for (const std::string_view name : kOptionalVariables) {
+        set(std::string(name), std::nullopt);
+    }
+}
+
+LoaderEnvironment::~LoaderEnvironment() {
+    // Undo in reverse order, so that a variable that was set twice returns to its first value.
+    while (!scoped_.empty()) {
+        scoped_.pop_back();
+    }
+}
+
+void LoaderEnvironment::set(const std::string& name, std::optional<std::string> value) {
+    scoped_.push_back(std::make_unique<ScopedEnv>(name, std::move(value)));
+}
+
+}  // namespace verify::test_support
