@@ -18,7 +18,7 @@ namespace verify::services {
 /// CLAUDE_FETCH_MAX_USES (1..1000, `max_uses` of the tool; no cap when unset) and
 /// CLAUDE_STAGE_TOKEN_BUDGET (1000..1000000000 tokens for one stage; no budget when unset).
 ///
-/// OPENAI_LUNA_MODEL (default gpt-6-luna) names the synthesis model.
+/// OPENAI_LUNA_MODEL (default gpt-6.2-sol) names the synthesis model.
 ///
 /// What the log file prices a request at, in US dollars: CLAUDE_INPUT_USD_PER_MTOK,
 /// CLAUDE_OUTPUT_USD_PER_MTOK, CLAUDE_SEARCH_USD_PER_1000 (default 10) and

@@ -4,7 +4,7 @@ This file provides guidance to Codex when working with code in this repository.
 
 ## What this is
 
-Verify 3.1.0 is a native C++20 MCP server that critiques a ChatGPT answer. When the user sends exactly `???`, ChatGPT calls `review_answer`. Fable and Astra independently critique the same input in parallel, and Luna combines their critiques and writes a short conclusion. Verify returns that text to ChatGPT. Transport is newline-delimited JSON-RPC over STDIO: OpenAI's official `tunnel-client` (Secure MCP Tunnel) spawns `run-verify.sh` as a child process. No Docker, database or HTTP listener.
+Verify 3.1.0 is a native C++20 MCP server that critiques a ChatGPT answer. When the user sends exactly `???`, ChatGPT calls `review_answer`. Fable and Astra independently critique the same input in parallel, and Sol combines their critiques and writes a short conclusion. Verify returns that text to ChatGPT. Transport is newline-delimited JSON-RPC over STDIO: OpenAI's official `tunnel-client` (Secure MCP Tunnel) spawns `run-verify.sh` as a child process. No Docker, database or HTTP listener.
 
 `README.md` (install, tunnel, ChatGPT setup, MCP contract, limits, troubleshooting) and `TECHNICAL_SPEC_RU.md` (the approved requirements) are the source of truth for intended behaviour. `TEST-RESULTS.txt` is a dated report of an earlier run (Linux, GCC) and says that nothing has been run against the real APIs, tunnel or ChatGPT; that is still true.
 
@@ -31,7 +31,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ANTHROPIC_API_K
 - Real runs: copy `verify.env.example` → `verify.env` and `tunnel.env.example` → `tunnel.env` (Bash-sourced, so assignments only), then `./tunnel.sh init|doctor|run`. The tunnel client launches `run-verify.sh`, which sources `verify.env`, sets `VERIFY_PROMPTS_DIR` and execs `build/verify`; don't start it by hand alongside the tunnel. `tunnel.sh` also requires a repo path with no spaces or shell-special characters. Every request to a provider adds a JSON line to the file named by `VERIFY_LOG_FILE` (default `verify.log` in the project directory; `*.log` files are git-ignored); `README.md` §10 describes the fields.
 - After a code change, rebuild Verify and run the tests. When a change needs a new binary or reloads startup settings or prompts, use the `server-deploy` skill to apply it. Wait for active reviews to finish, restart the service, and check readiness before reporting completion.
 - Deploying to the server (`root@mcp.verifychat.cloud`, Debian 12, 1 GB of RAM) and looking after it there: use the skill `.agents/skills/server-deploy` (`scripts/deploy.sh`: `open`, `status`, `upload`, `build`, `test`, `busy`, `restart`, `rollback`, `logs`, `autostart`, `reboot`, `close`; `assets/` holds the systemd unit and the logrotate file of the server, `reference/bootstrap.md` sets up a new one). The password of the server is asked from the user every time and stored nowhere; a restart or a reboot is refused while a review runs, because the jobs live in memory only. Verify is not a service of its own: the tunnel client starts it as a child over STDIO, so the one unit `verify-tunnel.service` (enabled, `Restart=always`, no restart limit) brings both up when the VM boots; `deploy.sh autostart` checks that and `deploy.sh reboot` proves it.
-- **A real `review_answer` is paid** (two independent Fast-mode critiques and one Luna synthesis). Don't make real calls unless asked; the tests use a scripted fake instead of the network.
+- **A real `review_answer` is paid** (two independent Fast-mode critiques and one Sol synthesis). Don't make real calls unless asked; the tests use a scripted fake instead of the network.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ Every directory under `src/` is a package with a namespace of the same name (`ve
 
 **Pipeline** (`ReviewPipeline::review`):
 1. Fable (`prompts/claude_critique.txt`) and Astra (`prompts/openai.txt`) critique the original question, answer, context, and time in parallel. Fable requests `speed=fast` and defaults to low effort. Astra requests `service_tier=fast` and low effort. The review sends no web tools.
-2. Luna (`prompts/luna.txt`) gets the same input and both complete critiques. It combines them and writes the short conclusion. Its request uses standard service and low effort.
+2. Sol (`prompts/luna.txt`) gets the same input and both complete critiques. It combines them and writes the short conclusion. Its request uses standard service and low effort.
 3. `require_known_urls` rejects explicit HTTP(S) URLs in the result because this flow does no source verification. The API reports the stage that fails and never returns a partial synthesis.
 
 **MCP surface.** Two protocol generations: legacy (2025-03-26 / 06-18 / 11-25, with `initialize`) and 2026-07-28, where the version arrives in each request's `params._meta["io.modelcontextprotocol/protocolVersion"]`, `server/discover` replaces `initialize`, and results carry `resultType:"complete"`. Tool-level problems are results with `isError:true`; only an unknown tool name is a JSON-RPC error. Notifications get no reply.

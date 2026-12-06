@@ -23,7 +23,7 @@ namespace {
 
 constexpr std::string_view kDefaultClaudeModel = "claude-fable-5-2";
 constexpr std::string_view kDefaultOpenAiModel = "gpt-6.2-astra";
-constexpr std::string_view kDefaultLunaModel = "gpt-6-luna";
+constexpr std::string_view kDefaultLunaModel = "gpt-6.2-sol";
 constexpr std::string_view kDefaultSearchTool = "web_search_20260318";
 constexpr std::string_view kDefaultFetchTool = "web_fetch_20260318";
 constexpr std::string_view kDefaultPromptsDirectory = "prompts";
@@ -43,8 +43,8 @@ constexpr models::Rates kDefaultOpenAiRates{
     .per_thousand_searches = 0.0,
 };
 constexpr models::Rates kDefaultLunaRates{
-    .input_per_million_tokens = 0.10,
-    .output_per_million_tokens = 0.50,
+    .input_per_million_tokens = 2.0,
+    .output_per_million_tokens = 10.0,
 };
 /// A guard against a price in the wrong unit, not a real price.
 constexpr double kMaxRate = 100000.0;

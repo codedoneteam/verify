@@ -13,7 +13,7 @@ class OpenAiStage {
 public:
     OpenAiStage(const models::Config& config, PostFunction post);
 
-    /// Sends `input` to Astra or Luna and returns the response text.
+    /// Sends `input` to Astra or Sol and returns the response text.
     ///
     /// @throws models::Failure when the response is incomplete, refused or empty.
     /// @throws UpstreamError when the request itself fails.

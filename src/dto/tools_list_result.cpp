@@ -9,7 +9,7 @@ namespace {
 constexpr const char* kReviewAnswerTool =
     R"json({"name":"review_answer","description":"Only on explicit user request (???): )json"
     R"json(starts one paid review of the original question and answer. Fable and Astra )json"
-    R"json(critique independently in parallel and Luna combines their critiques and )json"
+    R"json(critique independently in parallel and Sol combines their critiques and )json"
     R"json(writes a short summary. No web search. If status is )json"
     R"json(pending, use get_review with job_id; do not start another review.",)json"
     R"json("inputSchema":{"type":"object","properties":{"question":{"type":"string"},)json"

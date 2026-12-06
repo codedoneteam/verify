@@ -42,8 +42,8 @@ TEST_CASE("load_config: reads the keys and the prompts and defaults everything e
     expect_eq(config.openai_key, "fake-openai-key", "openai key");
     expect_eq(config.critique_prompt, "CRITIQUE", "critique prompt");
     expect_eq(config.openai_prompt, "OPENAI", "openai prompt");
-    expect_eq(config.luna_prompt, "LUNA", "Luna prompt");
-    expect_eq(config.luna_model, "gpt-6-luna", "Luna model");
+    expect_eq(config.luna_prompt, "LUNA", "synthesis prompt");
+    expect_eq(config.luna_model, "gpt-6.2-sol", "Sol model");
     expect_eq(config.claude_model, "claude-fable-5-2", "claude model");
     expect_eq(config.openai_model, "gpt-6.2-astra", "openai model");
     expect_eq(config.search_tool, "web_search_20260318", "search tool");
@@ -79,9 +79,9 @@ TEST_CASE("load_config: prices all three default models at their requested tiers
 
     expect(config.rates.claude.has_value(), "Claude is priced");
     expect(config.rates.openai.has_value(), "OpenAI is priced");
-    expect(config.rates.luna.has_value(), "Luna is priced");
-    expect_eq(micro_dollars(config.rates.luna->input_per_million_tokens), 100'000, "Luna in");
-    expect_eq(micro_dollars(config.rates.luna->output_per_million_tokens), 500'000, "Luna out");
+    expect(config.rates.luna.has_value(), "Sol is priced");
+    expect_eq(micro_dollars(config.rates.luna->input_per_million_tokens), 2'000'000, "Sol in");
+    expect_eq(micro_dollars(config.rates.luna->output_per_million_tokens), 10'000'000, "Sol out");
     expect_eq(
         micro_dollars(config.rates.claude->input_per_million_tokens), 16'000'000, "Claude in");
     expect_eq(

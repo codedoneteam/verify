@@ -106,9 +106,9 @@ TEST_CASE("ReviewPipeline: critics run concurrently on the same input without to
 
     const PostRequest& luna = calls[2];
     expect(luna.stage == Stage::Luna, "synthesis runs last");
-    expect_eq(text_member(body_of(luna), "model"), "gpt-6-luna", "synthesis model");
+    expect_eq(text_member(body_of(luna), "model"), "gpt-6.2-sol", "synthesis model");
     expect_eq(text_member(body_of(luna), "instructions"), "LUNA PROMPT", "synthesis prompt");
-    expect(!body_of(luna).as_object().contains("tools"), "Luna no tools");
+    expect(!body_of(luna).as_object().contains("tools"), "Sol no tools");
     const Value input = astra_input_of(luna);
     expect_eq(
         text_member(input, "fable_critique"), "Fable critique\n", "Fable's complete critique");

@@ -14,7 +14,7 @@
 
 namespace verify::services {
 
-/// Runs independent, concurrent Fable and Astra critiques, then has Luna combine them.
+/// Runs independent, concurrent Fable and Astra critiques, then has Sol combine them.
 /// The combined result is checked for unverified URLs before it is returned.
 class ReviewPipeline {
 public:

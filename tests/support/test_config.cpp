@@ -8,7 +8,7 @@ models::Config make_config() {
         .openai_key = "test-openai-key",
         .claude_model = "claude-fable-5-2",
         .openai_model = "gpt-6.2-astra",
-        .luna_model = "gpt-6-luna",
+        .luna_model = "gpt-6.2-sol",
         .search_tool = "web_search_20260318",
         .fetch_tool = "web_fetch_20260318",
         .critique_prompt = "CRITIQUE PROMPT",
