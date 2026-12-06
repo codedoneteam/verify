@@ -2,7 +2,7 @@
 
 **Независимая критика ответа ChatGPT моделями Fable и Astra с кратким итогом Luna.**
 
-Verify — нативный сервер MCP на C++20. Подключается к ChatGPT Business через официальный OpenAI Secure MCP Tunnel. Не использует Docker, Keycloak, PostgreSQL, Caddy, собственный HTTP-сервер или публичный входящий порт. Tunnel-client запускает Verify как дочерний процесс и передаёт JSON-RPC через STDIO. Официальный клиент туннеля устанавливается отдельно.
+Verify — нативный сервер MCP на C++20. Подключается к ChatGPT Business. Tunnel-client запускает Verify как дочерний процесс и передаёт JSON-RPC через STDIO. Официальный клиент туннеля устанавливается отдельно.
 
 ## 1. Как работает
 
