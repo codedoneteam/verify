@@ -1,6 +1,7 @@
 #include "services/job_store.hpp"
 
 #include <chrono>
+#include <future>
 #include <optional>
 #include <regex>
 #include <set>
@@ -92,7 +93,7 @@ TEST_CASE("JobStore: start reports a quick review as completed with its answer")
     expect(status.state == JobState::Completed, "completed");
     expect_eq(status.final_answer, "Eight planets.", "final answer");
     expect(status.stage == Stage::Validation, "stage");
-    expect_eq(post.call_count(), 2U, "requests");
+    expect_eq(post.call_count(), 3U, "requests");
 }
 
 TEST_CASE("JobStore: start gives the job an id of 32 hexadecimal digits") {
@@ -128,11 +129,12 @@ TEST_CASE("JobStore: start reports a running review as pending and poll follows 
     Gate arbitration_reached;
     Gate second_call;
     FakePost post;
-    post.respond_with([&first_call](const PostRequest&) {
+    post.respond_with(Stage::Critique, [&first_call](const PostRequest&) {
         first_call.wait();
         return fable_reply("critique");
     });
-    post.respond_with([&arbitration_reached, &second_call](const PostRequest&) {
+    post.reply(Stage::Astra, astra_reply("Astra critique"));
+    post.respond_with(Stage::Luna, [&arbitration_reached, &second_call](const PostRequest&) {
         arbitration_reached.open();
         second_call.wait();
         return astra_reply("Eight planets.");
@@ -150,7 +152,7 @@ TEST_CASE("JobStore: start reports a running review as pending and poll follows 
     expect(started.state == JobState::Pending, "pending at the start");
     expect(started.stage == Stage::Critique, "critiquing at the start");
     expect(midway.state == JobState::Pending, "pending in the middle");
-    expect(midway.stage == Stage::Astra, "arbitrating in the middle");
+    expect(midway.stage == Stage::Luna, "arbitrating in the middle");
     expect(finished.state == JobState::Completed, "completed at the end");
     expect_eq(finished.job_id, started.job_id, "same job");
 }
@@ -159,17 +161,50 @@ TEST_CASE("JobStore: start runs the review on a worker thread") {
     const CerrCapture quiet;
     FakePost post;
     std::thread::id worker;
-    post.respond_with([&worker](const PostRequest&) {
+    post.respond_with(Stage::Critique, [&worker](const PostRequest&) {
         worker = std::this_thread::get_id();
         return fable_reply("critique");
     });
-    post.reply(astra_reply("Eight planets."));
+    post.reply(Stage::Astra, astra_reply("Astra critique"))
+        .reply(Stage::Luna, astra_reply("Eight planets."));
     const ReviewPipeline pipeline(make_config(), post.function());
     JobStore jobs(pipeline, kLongWait);
 
     static_cast<void>(accepted(jobs.start(input())));
 
     expect(worker != std::this_thread::get_id(), "another thread");
+}
+
+TEST_CASE("JobStore: a poll waits for the same review after start returns pending") {
+    const CerrCapture quiet;
+    Gate release;
+    Gate polling;
+    FakePost post;
+    post.respond_with(Stage::Critique, [&release](const PostRequest&) {
+        release.wait();
+        return fable_reply("critique");
+    });
+    post.reply(Stage::Astra, astra_reply("Astra critique"))
+        .reply(Stage::Luna, astra_reply("Eight planets."));
+    const ReviewPipeline pipeline(make_config(), post.function());
+    JobStore jobs(pipeline, kNoWait, kLongWait);
+    const JobStatus started = accepted(jobs.start(input()));
+
+    auto result = std::async(std::launch::async, [&jobs, &started, &polling] {
+        polling.open();
+        return jobs.poll(started.job_id);
+    });
+    polling.wait();
+    const auto before_release = result.wait_for(std::chrono::milliseconds(50));
+    release.open();
+    const JobStatus finished = required(result.get(), "the same job");
+
+    expect(started.state == JobState::Pending, "short start returns pending");
+    expect(before_release == std::future_status::timeout, "poll waits for the worker");
+    expect(finished.state == JobState::Completed, "one poll returns the final result");
+    expect_eq(finished.job_id, started.job_id, "same job ID");
+    expect_eq(finished.final_answer, "Eight planets.", "final answer");
+    expect_eq(post.call_count(), 3U, "one provider call per stage");
 }
 
 TEST_CASE("JobStore: start joins the running job when the same content is sent again") {
@@ -186,7 +221,7 @@ TEST_CASE("JobStore: start joins the running job when the same content is sent a
     const JobStatus second = accepted(jobs.start(input()));
 
     expect_eq(second.job_id, first.job_id, "same job");
-    expect_eq(post.call_count(), 1U, "requests");
+    expect_eq(post.call_count(), 2U, "only the two critics were called");
     gate.open();
     static_cast<void>(await_job(jobs, first.job_id));
 }
@@ -205,7 +240,7 @@ TEST_CASE("JobStore: start refuses another review while one is running") {
     const StartResult second = jobs.start(input("A different question"));
 
     expect(rejected(second) == JobRejection::AnotherReviewRunning, "another review is running");
-    expect_eq(post.call_count(), 1U, "requests");
+    expect_eq(post.call_count(), 2U, "only the two critics were called");
     gate.open();
     static_cast<void>(await_job(jobs, first.job_id));
 }
@@ -222,7 +257,7 @@ TEST_CASE("JobStore: start returns the stored job for a known request id without
 
     expect_eq(again.job_id, first.job_id, "same job");
     expect(again.state == JobState::Completed, "completed");
-    expect_eq(post.call_count(), 2U, "no new requests");
+    expect_eq(post.call_count(), 3U, "no new requests");
 }
 
 TEST_CASE("JobStore: start rejects a known request id that comes with other content") {
@@ -236,7 +271,7 @@ TEST_CASE("JobStore: start rejects a known request id that comes with other cont
     const StartResult again = jobs.start(input("Other question", "operation-1"));
 
     expect(rejected(again) == JobRejection::RequestIdReused, "request id reused");
-    expect_eq(post.call_count(), 2U, "no new requests");
+    expect_eq(post.call_count(), 3U, "no new requests");
 }
 
 TEST_CASE("JobStore: start answers a known request id even while another review is running") {
@@ -273,7 +308,7 @@ TEST_CASE(
     const JobStatus second = accepted(jobs.start(input("Question")));
 
     expect(second.job_id != first.job_id, "a new job");
-    expect_eq(post.call_count(), 4U, "a second paid review");
+    expect_eq(post.call_count(), 6U, "a second paid review");
 }
 
 TEST_CASE("JobStore: poll reports a finished job again without a new review") {
@@ -289,7 +324,7 @@ TEST_CASE("JobStore: poll reports a finished job again without a new review") {
 
     expect(first.has_value() && second.has_value(), "both polls found the job");
     expect_eq(required(second, "the second poll").final_answer, "Eight planets.", "answer");
-    expect_eq(post.call_count(), 2U, "no new requests");
+    expect_eq(post.call_count(), 3U, "no new requests");
 }
 
 TEST_CASE("JobStore: poll knows nothing of an id it never gave out") {
@@ -304,9 +339,11 @@ TEST_CASE("JobStore: poll knows nothing of an id it never gave out") {
 TEST_CASE("JobStore: a failed review reports its stage, code and message") {
     const CerrCapture quiet;
     FakePost post;
-    post.reply(fable_reply("critique"))
-        .reply(parse(
-            R"({"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]})"));
+    post.reply(Stage::Critique, fable_reply("critique"))
+        .reply(
+            Stage::Astra,
+            parse(
+                R"({"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]})"));
     const ReviewPipeline pipeline(make_config(), post.function());
     JobStore jobs(pipeline, kLongWait);
 
@@ -315,13 +352,14 @@ TEST_CASE("JobStore: a failed review reports its stage, code and message") {
     expect(status.state == JobState::Failed, "failed");
     expect(status.stage == Stage::Astra, "stage");
     expect_eq(status.error_code, "MODEL_REFUSAL", "code");
-    expect_eq(status.error_message, "Astra declined the request", "message");
+    expect_eq(status.error_message, "OpenAI declined the request", "message");
 }
 
 TEST_CASE("JobStore: an error that is not a Failure becomes an internal error of the job") {
     const CerrCapture quiet;
     FakePost post;
-    post.respond_with([](const PostRequest&) -> verify::json::Value {
+    post.reply(Stage::Astra, astra_reply("Astra critique"));
+    post.respond_with(Stage::Critique, [](const PostRequest&) -> verify::json::Value {
         // NOLINTNEXTLINE(bugprone-std-exception-baseclass): not being a std::exception is the point
         throw 42;
     });

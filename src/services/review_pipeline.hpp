@@ -7,22 +7,15 @@
 #include "models/config.hpp"
 #include "models/review_input.hpp"
 #include "models/stage.hpp"
-#include "services/astra_stage.hpp"
 #include "services/fable_stage.hpp"
 #include "services/http_post.hpp"
+#include "services/open_ai_stage.hpp"
 #include "services/post_request.hpp"
 
 namespace verify::services {
 
-/// The review of one answer, in three stages:
-///
-///  1. Claude critiques the answer: it searches the web for the facts of the question, reads the
-///     sources and checks every claim of the answer against them;
-///  2. OpenAI arbitrates between the answer and the critique, and writes the final answer;
-///  3. every link of that answer is checked against the sources that were actually seen.
-///
-/// Any failure ends the review: nothing is retried, no other model takes over, and a partial
-/// result is never presented as a checked one.
+/// Runs independent, concurrent Fable and Astra critiques, then has Luna combine them.
+/// The combined result is checked for unverified URLs before it is returned.
 class ReviewPipeline {
 public:
     /// Called with each stage as it starts.
@@ -50,7 +43,7 @@ public:
 private:
     models::Config config_;
     FableStage fable_;
-    AstraStage astra_;
+    OpenAiStage open_ai_;
     Clock clock_;
 };
 

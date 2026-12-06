@@ -32,7 +32,7 @@ services::PostFunction transport(const models::Config& config, services::PostFun
 
 Application::Application(const models::Config& config, services::PostFunction post)
     : pipeline_(config, transport(config, std::move(post))),
-      jobs_(pipeline_),
+      jobs_(pipeline_, services::JobStore::kDefaultWait, config.poll_wait),
       review_answer_(jobs_),
       get_review_(jobs_),
       rpc_(review_answer_, get_review_) {}

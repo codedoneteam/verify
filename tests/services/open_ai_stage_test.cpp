@@ -1,4 +1,4 @@
-#include "services/astra_stage.hpp"
+#include "services/open_ai_stage.hpp"
 
 #include <chrono>
 #include <string>
@@ -24,7 +24,7 @@ using verify::json::text_member;
 using verify::json::Value;
 using verify::models::Config;
 using verify::models::Stage;
-using verify::services::AstraStage;
+using verify::services::OpenAiStage;
 using verify::services::PostRequest;
 using verify::test_support::astra_input_of;
 using verify::test_support::astra_reply;
@@ -41,12 +41,12 @@ Object arbitration_input() {
     return {{"question", "Question"}, {"answer", "Nine planets"}, {"critique", "Eight, not nine"}};
 }
 
-TEST_CASE("AstraStage: run posts to the OpenAI Responses endpoint with a bearer token") {
+TEST_CASE("OpenAiStage: run posts to the OpenAI Responses endpoint with a bearer token") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
 
-    static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+    static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
 
     const PostRequest request = post.requests().at(0);
     expect_eq(request.url, "https://api.openai.com/v1/responses", "url");
@@ -58,12 +58,12 @@ TEST_CASE("AstraStage: run posts to the OpenAI Responses endpoint with a bearer 
     expect_eq(header_value(request, "Content-Type"), "application/json", "content type");
 }
 
-TEST_CASE("AstraStage: run asks for a streamed answer at maximum effort that is not stored") {
+TEST_CASE("OpenAiStage: run asks for a streamed answer at low effort that is not stored") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
 
-    static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+    static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
 
     const Value body = body_of(post.requests().at(0));
     expect_eq(text_member(body, "model"), "gpt-6.2-astra", "model");
@@ -71,47 +71,47 @@ TEST_CASE("AstraStage: run asks for a streamed answer at maximum effort that is 
     expect_eq(verify::json::member(body, "store"), Value(false), "store");
     expect_eq(verify::json::member(body, "stream"), Value(true), "stream");
     expect_eq(verify::json::member(body, "max_output_tokens"), Value(128000), "max_output_tokens");
-    expect_eq(verify::json::member(body, "reasoning"), parse(R"({"effort":"max"})"), "reasoning");
+    expect_eq(verify::json::member(body, "reasoning"), parse(R"({"effort":"low"})"), "reasoning");
     expect_eq(verify::json::member(body, "text"), parse(R"({"verbosity":"low"})"), "text");
     expect_eq(text_member(body, "truncation"), "disabled", "truncation");
 }
 
-TEST_CASE("AstraStage: run gives Astra the input document and no tools of its own") {
+TEST_CASE("OpenAiStage: run gives Astra the input document and no tools of its own") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
     const Object input = arbitration_input();
 
-    static_cast<void>(AstraStage(make_config(), post.function()).run(input));
+    static_cast<void>(OpenAiStage(make_config(), post.function()).run(input));
 
     const PostRequest request = post.requests().at(0);
     expect_eq(astra_input_of(request), Value(input), "input document");
     expect(!body_of(request).as_object().contains("tools"), "no tools");
 }
 
-TEST_CASE("AstraStage: run lets the transport wait as long as the stage limit allows") {
+TEST_CASE("OpenAiStage: run lets the transport wait as long as the stage limit allows") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
     Config config = make_config();
     config.stage_timeout = std::chrono::seconds(300);
 
-    static_cast<void>(AstraStage(config, post.function()).run(arbitration_input()));
+    static_cast<void>(OpenAiStage(config, post.function()).run(arbitration_input()));
 
     expect_eq(post.requests().at(0).timeout, std::chrono::seconds(300), "timeout");
 }
 
-TEST_CASE("AstraStage: run returns the answer text and skips the reasoning items") {
+TEST_CASE("OpenAiStage: run returns the answer text and skips the reasoning items") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
 
-    const std::string answer = AstraStage(make_config(), post.function()).run(arbitration_input());
+    const std::string answer = OpenAiStage(make_config(), post.function()).run(arbitration_input());
 
     expect_eq(answer, "Eight planets.", "answer");
 }
 
-TEST_CASE("AstraStage: run joins the text parts of the answer") {
+TEST_CASE("OpenAiStage: run joins the text parts of the answer") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(parse(
@@ -119,12 +119,12 @@ TEST_CASE("AstraStage: run joins the text parts of the answer") {
             {"type":"message","content":[{"type":"output_text","text":"Eight "},{"type":"output_text","text":"planets."}]},
             {"type":"message","content":[{"type":"output_text","text":" Sure."}]}]})"));
 
-    const std::string answer = AstraStage(make_config(), post.function()).run(arbitration_input());
+    const std::string answer = OpenAiStage(make_config(), post.function()).run(arbitration_input());
 
     expect_eq(answer, "Eight planets. Sure.", "answer");
 }
 
-TEST_CASE("AstraStage: run refuses a response that did not complete") {
+TEST_CASE("OpenAiStage: run refuses a response that did not complete") {
     const char* const statuses[] = {
         R"({"status":"incomplete","output":[]})",
         R"({"status":"failed","output":[]})",
@@ -139,7 +139,7 @@ TEST_CASE("AstraStage: run refuses a response that did not complete") {
         post.reply(parse(response));
 
         const auto failure = failure_of([&] {
-            static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+            static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
         });
 
         expect_eq(failure.code, "INCOMPLETE_RESPONSE", response);
@@ -147,20 +147,20 @@ TEST_CASE("AstraStage: run refuses a response that did not complete") {
     }
 }
 
-TEST_CASE("AstraStage: run refuses when Astra declines to answer") {
+TEST_CASE("OpenAiStage: run refuses when Astra declines to answer") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(parse(
         R"({"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]})"));
 
     const auto failure = failure_of([&] {
-        static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+        static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
     });
 
     expect_eq(failure.code, "MODEL_REFUSAL", "code");
 }
 
-TEST_CASE("AstraStage: run refuses a completed response that holds no answer text") {
+TEST_CASE("OpenAiStage: run refuses a completed response that holds no answer text") {
     struct Case {
         const char* label;
         const char* response;
@@ -180,33 +180,33 @@ TEST_CASE("AstraStage: run refuses a completed response that holds no answer tex
         post.reply(parse(test.response));
 
         const auto failure = failure_of([&] {
-            static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+            static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
         });
 
         expect_eq(failure.code, "EMPTY_RESPONSE", test.label);
     }
 }
 
-TEST_CASE("AstraStage: run lets a failure of the provider call through unchanged") {
+TEST_CASE("OpenAiStage: run lets a failure of the provider call through unchanged") {
     const CerrCapture quiet;
     FakePost post;
     post.fail("TIMEOUT");
 
     const auto error = upstream_error_of([&] {
-        static_cast<void>(AstraStage(make_config(), post.function()).run(arbitration_input()));
+        static_cast<void>(OpenAiStage(make_config(), post.function()).run(arbitration_input()));
     });
 
     expect_eq(error.code, "TIMEOUT", "code");
     expect_eq(post.call_count(), 1U, "requests: nothing is retried");
 }
 
-TEST_CASE("AstraStage: run writes one summary line to stderr and never the input") {
+TEST_CASE("OpenAiStage: run writes one summary line to stderr and never the input") {
     CerrCapture log;
     FakePost post;
     post.reply(astra_reply("Eight planets."));
     const Object input{{"question", "SECRET-QUESTION"}};
 
-    static_cast<void>(AstraStage(make_config(), post.function()).run(input));
+    static_cast<void>(OpenAiStage(make_config(), post.function()).run(input));
 
     const std::string text = log.text();
     expect_contains(text, "Verify stage=astra elapsed_s=", "stage and time");

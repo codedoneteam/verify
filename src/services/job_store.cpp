@@ -30,7 +30,17 @@ std::string random_job_id() {
 }  // namespace
 
 JobStore::JobStore(const ReviewPipeline& pipeline, std::chrono::milliseconds wait, Clock clock)
-    : pipeline_(pipeline), wait_(wait), clock_(std::move(clock)) {}
+    : JobStore(pipeline, wait, wait, std::move(clock)) {}
+
+JobStore::JobStore(
+    const ReviewPipeline& pipeline,
+    std::chrono::milliseconds start_wait,
+    std::chrono::milliseconds poll_wait,
+    Clock clock)
+    : pipeline_(pipeline),
+      start_wait_(start_wait),
+      poll_wait_(poll_wait),
+      clock_(std::move(clock)) {}
 
 StartResult JobStore::start(models::ReviewInput input) {
     const TimePoint now = clock_();
@@ -43,7 +53,7 @@ StartResult JobStore::start(models::ReviewInput input) {
             if (!known->second.input.same_content(input)) {
                 return models::JobRejection::RequestIdReused;
             }
-            return status_of(known->first, known->second);
+            return status_of(known->first, known->second, start_wait_);
         }
     }
     const auto running =
@@ -52,7 +62,7 @@ StartResult JobStore::start(models::ReviewInput input) {
         if (!running->second.input.same_content(input)) {
             return models::JobRejection::AnotherReviewRunning;
         }
-        return status_of(running->first, running->second);
+        return status_of(running->first, running->second, start_wait_);
     }
     evict_oldest_if_full();
     return launch(std::move(input), now);
@@ -64,19 +74,21 @@ std::optional<models::JobStatus> JobStore::poll(const std::string& job_id) {
     if (job == jobs_.end()) {
         return std::nullopt;
     }
-    return status_of(job->first, job->second);
+    return status_of(job->first, job->second, poll_wait_);
 }
 
 bool JobStore::is_finished(const Job& job) {
     return job.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
-/// Waits up to `wait_` for a running job, then reports what is known about it.
-models::JobStatus JobStore::status_of(const std::string& job_id, const Job& job) const {
+/// Waits up to `wait` for a running job, then reports what is known about it.
+models::JobStatus JobStore::status_of(
+    const std::string& job_id, const Job& job, std::chrono::milliseconds wait) const {
     models::JobStatus status;
     status.job_id = job_id;
-    if (job.result.wait_for(wait_) != std::future_status::ready) {
+    if (job.result.wait_for(wait) != std::future_status::ready) {
         status.stage = job.stage->load();
+        status.elapsed = std::chrono::duration_cast<std::chrono::seconds>(clock_() - job.created);
         return status;
     }
     try {
@@ -132,7 +144,7 @@ StartResult JobStore::launch(models::ReviewInput input, TimePoint now) {
                                  .created = now,
                              })
                          .first;
-    return status_of(job->first, job->second);
+    return status_of(job->first, job->second, start_wait_);
 }
 
 }  // namespace verify::services

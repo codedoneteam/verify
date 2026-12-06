@@ -55,7 +55,7 @@ add_library(verify_core
     src/endpoints/review_answer_endpoint.cpp
     src/endpoints/tools_list_endpoint.cpp
     # services: the review pipeline, the provider clients and the job store
-    src/services/astra_stage.cpp
+    src/services/open_ai_stage.cpp
     src/services/claude_stream_assembler.cpp
     src/services/config_loader.cpp
     src/services/curl_global.cpp
@@ -146,7 +146,7 @@ add_executable(verify-tests
     tests/endpoints/json_rpc_endpoint_test.cpp
     tests/endpoints/review_answer_endpoint_test.cpp
     # services
-    tests/services/astra_stage_test.cpp
+    tests/services/open_ai_stage_test.cpp
     tests/services/claude_stream_assembler_test.cpp
     tests/services/config_loader_test.cpp
     tests/services/evidence_registry_test.cpp

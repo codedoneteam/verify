@@ -28,6 +28,7 @@ using verify::test_support::TempDir;
 void write_prompts(const TempDir& directory) {
     directory.write("claude_critique.txt", "CRITIQUE");
     directory.write("openai.txt", "OPENAI");
+    directory.write("luna.txt", "LUNA");
 }
 
 TEST_CASE("load_config: reads the keys and the prompts and defaults everything else") {
@@ -41,6 +42,8 @@ TEST_CASE("load_config: reads the keys and the prompts and defaults everything e
     expect_eq(config.openai_key, "fake-openai-key", "openai key");
     expect_eq(config.critique_prompt, "CRITIQUE", "critique prompt");
     expect_eq(config.openai_prompt, "OPENAI", "openai prompt");
+    expect_eq(config.luna_prompt, "LUNA", "Luna prompt");
+    expect_eq(config.luna_model, "gpt-6-luna", "Luna model");
     expect_eq(config.claude_model, "claude-fable-5-2", "claude model");
     expect_eq(config.openai_model, "gpt-6.2-astra", "openai model");
     expect_eq(config.search_tool, "web_search_20260318", "search tool");
@@ -61,13 +64,13 @@ TEST_CASE("load_config: leaves the request as it always was until a variable say
 
     const Config config = load_config();
 
-    expect_eq(config.claude_effort, "max", "effort");
+    expect_eq(config.claude_effort, "low", "effort");
     expect(!config.search_max_uses.has_value(), "no cap on the searches");
     expect(!config.fetch_max_uses.has_value(), "no cap on the fetches");
     expect(!config.stage_token_budget.has_value(), "no token budget");
 }
 
-TEST_CASE("load_config: prices the two default models at their list prices") {
+TEST_CASE("load_config: prices all three default models at their requested tiers") {
     const TempDir prompts;
     write_prompts(prompts);
     const LoaderEnvironment environment(prompts.path());
@@ -76,14 +79,19 @@ TEST_CASE("load_config: prices the two default models at their list prices") {
 
     expect(config.rates.claude.has_value(), "Claude is priced");
     expect(config.rates.openai.has_value(), "OpenAI is priced");
-    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 8'000'000, "Claude in");
+    expect(config.rates.luna.has_value(), "Luna is priced");
+    expect_eq(micro_dollars(config.rates.luna->input_per_million_tokens), 100'000, "Luna in");
+    expect_eq(micro_dollars(config.rates.luna->output_per_million_tokens), 500'000, "Luna out");
     expect_eq(
-        micro_dollars(config.rates.claude->output_per_million_tokens), 40'000'000, "Claude out");
+        micro_dollars(config.rates.claude->input_per_million_tokens), 16'000'000, "Claude in");
+    expect_eq(
+        micro_dollars(config.rates.claude->output_per_million_tokens), 80'000'000, "Claude out");
     expect_eq(
         micro_dollars(config.rates.claude->per_thousand_searches), 10'000'000, "Claude searches");
-    expect_eq(micro_dollars(config.rates.openai->input_per_million_tokens), 8'000'000, "OpenAI in");
     expect_eq(
-        micro_dollars(config.rates.openai->output_per_million_tokens), 40'000'000, "OpenAI out");
+        micro_dollars(config.rates.openai->input_per_million_tokens), 16'000'000, "OpenAI in");
+    expect_eq(
+        micro_dollars(config.rates.openai->output_per_million_tokens), 80'000'000, "OpenAI out");
     expect_eq(micro_dollars(config.rates.openai->per_thousand_searches), 0, "OpenAI searches");
 }
 
@@ -165,7 +173,7 @@ TEST_CASE("load_config: reports the Anthropic key before the OpenAI key") {
 }
 
 TEST_CASE("load_config: names the prompt file that is missing") {
-    const char* const names[] = {"claude_critique.txt", "openai.txt"};
+    const char* const names[] = {"claude_critique.txt", "openai.txt", "luna.txt"};
 
     for (const char* missing : names) {
         const TempDir prompts;
@@ -242,6 +250,7 @@ TEST_CASE("load_config: reads the prompts from ./prompts when no directory is gi
     std::filesystem::create_directories(workdir.path() / "prompts");
     workdir.write("prompts/claude_critique.txt", "C-relative");
     workdir.write("prompts/openai.txt", "O-relative");
+    workdir.write("prompts/luna.txt", "L-relative");
     LoaderEnvironment environment(workdir.path());
     environment.set("VERIFY_PROMPTS_DIR", std::nullopt);
     const ScopedCurrentPath in_workdir(workdir.path());
@@ -298,6 +307,56 @@ TEST_CASE("load_config: rejects a stage timeout outside the range or not a plain
     }
 }
 
+TEST_CASE("load_config: holds a poll for 100 seconds unless told otherwise") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    const LoaderEnvironment environment(prompts.path());
+
+    expect_eq(load_config().poll_wait, std::chrono::seconds(100), "poll wait");
+}
+
+TEST_CASE("load_config: takes the wait of a call from VERIFY_POLL_WAIT_SECONDS, from 1 to 100") {
+    struct Case {
+        const char* text;
+        int seconds;
+    };
+    const Case cases[] = {{"1", 1}, {"2", 2}, {"45", 45}, {"99", 99}, {"100", 100}};
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const Case& test : cases) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("VERIFY_POLL_WAIT_SECONDS", test.text);
+
+        expect_eq(load_config().poll_wait, std::chrono::seconds(test.seconds), test.text);
+    }
+}
+
+TEST_CASE("load_config: rejects a wait of a call outside 1..100 or not a plain number") {
+    const char* const texts[] = {"0", "101", "-1", "+5", "abc", "20s", " 20", "20 ", "2.5", "1e1"};
+    const TempDir prompts;
+    write_prompts(prompts);
+
+    for (const char* text : texts) {
+        LoaderEnvironment environment(prompts.path());
+        environment.set("VERIFY_POLL_WAIT_SECONDS", text);
+
+        expect_throws<std::runtime_error>(
+            [] { static_cast<void>(load_config()); },
+            "VERIFY_POLL_WAIT_SECONDS must be 1..100",
+            text);
+    }
+}
+
+TEST_CASE("load_config: counts an empty VERIFY_POLL_WAIT_SECONDS as unset") {
+    const TempDir prompts;
+    write_prompts(prompts);
+    LoaderEnvironment environment(prompts.path());
+    environment.set("VERIFY_POLL_WAIT_SECONDS", "");
+
+    expect_eq(load_config().poll_wait, std::chrono::seconds(100), "poll wait");
+}
+
 TEST_CASE(
     "load_config: takes the effort, the tool caps and the token budget from their variables") {
     const TempDir prompts;
@@ -327,7 +386,7 @@ TEST_CASE("load_config: counts an empty effort, cap or budget as unset") {
 
     const Config config = load_config();
 
-    expect_eq(config.claude_effort, "max", "effort");
+    expect_eq(config.claude_effort, "low", "effort");
     expect(!config.search_max_uses.has_value(), "search cap");
     expect(!config.fetch_max_uses.has_value(), "fetch cap");
     expect(!config.stage_token_budget.has_value(), "token budget");
@@ -497,7 +556,7 @@ TEST_CASE("load_config: lets the search fee change that of the default model too
 
     const Config config = load_config();
 
-    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 8'000'000, "input");
+    expect_eq(micro_dollars(config.rates.claude->input_per_million_tokens), 16'000'000, "input");
     expect_eq(micro_dollars(config.rates.claude->per_thousand_searches), 0, "searches");
 }
 

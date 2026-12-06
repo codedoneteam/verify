@@ -21,9 +21,8 @@ public:
 
     /// Runs the pass and returns its report. Every source that was seen is added to `evidence`.
     ///
-    /// The stage fails when the time limit passes, the provider stops early or refuses, a tool
-    /// reports an error, or no web search succeeded: a model's claim to have searched is not
-    /// enough.
+    /// The stage fails on a timeout, incomplete response or refusal. When web tools are
+    /// requested, a tool error or the absence of a successful search also fails the stage.
     ///
     /// @throws models::Failure with the code of the failed check.
     /// @throws UpstreamError when the request itself fails.
@@ -31,13 +30,14 @@ public:
         models::Stage stage,
         const std::string& system_prompt,
         const json::Object& input,
-        EvidenceRegistry& evidence) const;
+        EvidenceRegistry& evidence,
+        bool use_web_tools = true) const;
 
 private:
     using TimePoint = std::chrono::steady_clock::time_point;
 
     [[nodiscard]] json::Object build_request(
-        const std::string& system_prompt, const json::Object& input) const;
+        const std::string& system_prompt, const json::Object& input, bool use_web_tools) const;
     [[nodiscard]] json::Value send(
         models::Stage stage, const json::Object& request, TimePoint deadline) const;
 

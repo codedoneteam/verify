@@ -74,7 +74,7 @@ TEST_CASE("FableStage: run posts to the Anthropic Messages endpoint with the key
     expect_eq(header_value(request, "Content-Type"), "application/json", "content type");
 }
 
-TEST_CASE("FableStage: run asks for a streamed answer at maximum effort and the largest output") {
+TEST_CASE("FableStage: run asks for a streamed answer at low effort and the largest output") {
     const CerrCapture quiet;
     FakePost post;
     post.reply(fable_reply());
@@ -87,7 +87,7 @@ TEST_CASE("FableStage: run asks for a streamed answer at maximum effort and the 
     expect_eq(text_member(body, "model"), "claude-fable-5-2", "model");
     expect_eq(member(body, "max_tokens"), Value(128000), "max_tokens");
     expect_eq(member(body, "stream"), Value(true), "stream");
-    expect_eq(member(body, "output_config"), parse(R"({"effort":"max"})"), "output_config");
+    expect_eq(member(body, "output_config"), parse(R"({"effort":"low"})"), "output_config");
     expect_eq(text_member(body, "system"), "SYSTEM", "system prompt");
 }
 

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -30,6 +31,11 @@ public:
     /// Answers the next call with whatever `responder` returns or throws.
     FakePost& respond_with(Responder responder);
 
+    /// Scripts the next request for a particular stage regardless of the order of other stages.
+    FakePost& respond_with(models::Stage stage, Responder responder);
+    FakePost& reply(models::Stage stage, json::Value response);
+    FakePost& fail(models::Stage stage, std::string code);
+
     /// The function to hand to the code under test. The FakePost must outlive it.
     [[nodiscard]] services::PostFunction function();
 
@@ -43,6 +49,7 @@ private:
 
     mutable std::mutex mutex_;
     std::deque<Responder> script_;
+    std::map<models::Stage, std::deque<Responder>> stage_scripts_;
     std::vector<services::PostRequest> requests_;
 };
 

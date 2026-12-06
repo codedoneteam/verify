@@ -13,6 +13,7 @@
 #include "support/gated_post.hpp"
 #include "support/json_builders.hpp"
 #include "support/messages.hpp"
+#include "support/provider_replies.hpp"
 #include "support/review_script.hpp"
 #include "support/test.hpp"
 #include "support/test_config.hpp"
@@ -53,7 +54,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle reports a completed review with the answ
     expect_eq(result_text(result), "Eight planets.", "text");
     expect_eq(text_member(structured_content(result), "status"), "completed", "status");
     expect_eq(text_member(structured_content(result), "stage"), "validation", "stage");
-    expect_eq(stand.post().call_count(), 2U, "upstream calls");
+    expect_eq(stand.post().call_count(), 3U, "upstream calls");
 }
 
 TEST_CASE(
@@ -86,7 +87,9 @@ TEST_CASE(
 
 TEST_CASE("ReviewAnswerEndpoint: handle reports a failed review with its stage and code") {
     EndpointStand stand;
-    stand.post().fail("HTTP_429");
+    stand.post()
+        .fail(verify::models::Stage::Critique, "HTTP_429")
+        .reply(verify::models::Stage::Astra, verify::test_support::astra_reply("critique"));
 
     const Value result = stand.review_answer().handle(valid_review_arguments());
 
@@ -109,7 +112,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle answers pending while the review is stil
 
     expect(!is_error(result), "not an error");
     expect_eq(
-        member(structured_content(result), "retry_after_seconds"), Value(10), "retry interval");
+        member(structured_content(result), "retry_after_seconds"), Value(0), "poll immediately");
     expect_eq(text_member(structured_content(result), "status"), "pending", "status");
     expect_eq(text_member(structured_content(result), "stage"), "fable_critique", "stage");
     gate.open();
@@ -132,7 +135,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle refuses another review while one is runn
         result_text(result),
         "A review is already running. Do not start another paid review.",
         "text");
-    expect_eq(stand.post().call_count(), 1U, "upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "only the two critics were called");
     gate.open();
     static_cast<void>(await_job(stand.jobs(), text_member(structured_content(running), "job_id")));
 }
@@ -151,7 +154,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle joins the running review when the same r
         text_member(structured_content(second), "job_id"),
         text_member(structured_content(first), "job_id"),
         "same job");
-    expect_eq(stand.post().call_count(), 1U, "upstream calls");
+    expect_eq(stand.post().call_count(), 2U, "only the two critics were called");
     gate.open();
     static_cast<void>(await_job(stand.jobs(), text_member(structured_content(first), "job_id")));
 }
@@ -169,7 +172,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle returns the stored result for a repeated
         text_member(structured_content(second), "job_id"),
         text_member(structured_content(first), "job_id"),
         "same job");
-    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
 }
 
 TEST_CASE("ReviewAnswerEndpoint: handle rejects a request id that belongs to other content") {
@@ -183,7 +186,7 @@ TEST_CASE("ReviewAnswerEndpoint: handle rejects a request id that belongs to oth
 
     expect(is_error(result), "flagged as an error");
     expect_eq(result_text(result), "request_id already used for different input", "text");
-    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
 }
 
 TEST_CASE("ReviewAnswerEndpoint: handle shows the text of a runtime error to the client") {

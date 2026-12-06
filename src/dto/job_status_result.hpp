@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 
 #include "json/access.hpp"
@@ -16,9 +17,10 @@ struct JobStatusResult {
     models::JobState state{models::JobState::Pending};
     std::string job_id;
     std::string stage;
-    std::string final_answer;   ///< Completed jobs only.
-    std::string error_code;     ///< Failed jobs only.
-    std::string error_message;  ///< Failed jobs only.
+    std::chrono::seconds elapsed{0};  ///< Pending jobs only.
+    std::string final_answer;         ///< Completed jobs only.
+    std::string error_code;           ///< Failed jobs only.
+    std::string error_message;        ///< Failed jobs only.
 
     /// Takes over what the client needs to know about `status`.
     [[nodiscard]] static JobStatusResult from_status(const models::JobStatus& status);

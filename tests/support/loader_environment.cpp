@@ -7,13 +7,17 @@
 namespace verify::test_support {
 namespace {
 
-constexpr std::array<std::string_view, 15> kOptionalVariables = {
+constexpr std::array<std::string_view, 19> kOptionalVariables = {
     "CLAUDE_MODEL",
     "OPENAI_MODEL",
+    "OPENAI_LUNA_MODEL",
+    "LUNA_INPUT_USD_PER_MTOK",
+    "LUNA_OUTPUT_USD_PER_MTOK",
     "CLAUDE_WEB_SEARCH_TOOL",
     "CLAUDE_WEB_FETCH_TOOL",
     "VERIFY_STAGE_TIMEOUT_SECONDS",
     "VERIFY_LOG_FILE",
+    "VERIFY_POLL_WAIT_SECONDS",
     "CLAUDE_EFFORT",
     "CLAUDE_SEARCH_MAX_USES",
     "CLAUDE_FETCH_MAX_USES",

@@ -23,23 +23,28 @@ namespace {
 
 constexpr std::string_view kDefaultClaudeModel = "claude-fable-5-2";
 constexpr std::string_view kDefaultOpenAiModel = "gpt-6.2-astra";
+constexpr std::string_view kDefaultLunaModel = "gpt-6-luna";
 constexpr std::string_view kDefaultSearchTool = "web_search_20260318";
 constexpr std::string_view kDefaultFetchTool = "web_fetch_20260318";
 constexpr std::string_view kDefaultPromptsDirectory = "prompts";
 constexpr std::string_view kDefaultLogFile = "verify.log";
 constexpr std::size_t kMaxPromptBytes = 100000;
 
-/// The list prices of the two default models, in US dollars. They apply only while the model is the
-/// default one: the price of any other model has to be given.
+/// The estimated rates for the requested tiers of the default models, in US dollars.
+/// Other models require explicit rates.
 constexpr models::Rates kDefaultClaudeRates{
-    .input_per_million_tokens = 8.0,
-    .output_per_million_tokens = 40.0,
+    .input_per_million_tokens = 16.0,
+    .output_per_million_tokens = 80.0,
     .per_thousand_searches = 10.0,
 };
 constexpr models::Rates kDefaultOpenAiRates{
-    .input_per_million_tokens = 8.0,
-    .output_per_million_tokens = 40.0,
+    .input_per_million_tokens = 16.0,
+    .output_per_million_tokens = 80.0,
     .per_thousand_searches = 0.0,
+};
+constexpr models::Rates kDefaultLunaRates{
+    .input_per_million_tokens = 0.10,
+    .output_per_million_tokens = 0.50,
 };
 /// A guard against a price in the wrong unit, not a real price.
 constexpr double kMaxRate = 100000.0;
@@ -194,12 +199,20 @@ models::Config load_config() {
     config.openai_key = required_environment("OPENAI_API_KEY");
     config.claude_model = environment_or("CLAUDE_MODEL", kDefaultClaudeModel);
     config.openai_model = environment_or("OPENAI_MODEL", kDefaultOpenAiModel);
+    config.luna_model = environment_or("OPENAI_LUNA_MODEL", kDefaultLunaModel);
     config.search_tool = environment_or("CLAUDE_WEB_SEARCH_TOOL", kDefaultSearchTool);
     config.fetch_tool = environment_or("CLAUDE_WEB_FETCH_TOOL", kDefaultFetchTool);
     config.critique_prompt = read_prompt(prompts / "claude_critique.txt");
     config.openai_prompt = read_prompt(prompts / "openai.txt");
+    config.luna_prompt = read_prompt(prompts / "luna.txt");
     config.stage_timeout = read_stage_timeout();
     config.log_file = environment_or("VERIFY_LOG_FILE", kDefaultLogFile);
+    config.poll_wait = std::chrono::seconds(static_cast<std::chrono::seconds::rep>(
+        read_count(
+            "VERIFY_POLL_WAIT_SECONDS",
+            static_cast<std::uint64_t>(models::kMinPollWait.count()),
+            static_cast<std::uint64_t>(models::kMaxPollWait.count()))
+            .value_or(static_cast<std::uint64_t>(models::kDefaultPollWait.count()))));
     config.claude_effort = read_claude_effort();
     config.search_max_uses =
         read_count("CLAUDE_SEARCH_MAX_USES", models::kMinToolUses, models::kMaxToolUses);
@@ -219,6 +232,12 @@ models::Config load_config() {
         std::nullopt,
         config.openai_model == kDefaultOpenAiModel,
         kDefaultOpenAiRates);
+    config.rates.luna = read_rates(
+        "LUNA_INPUT_USD_PER_MTOK",
+        "LUNA_OUTPUT_USD_PER_MTOK",
+        std::nullopt,
+        config.luna_model == kDefaultLunaModel,
+        kDefaultLunaRates);
     return config;
 }
 

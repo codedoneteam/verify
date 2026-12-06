@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <string_view>
+#include <syncstream>
 #include <utility>
 
 #include "models/failure.hpp"
@@ -70,11 +71,10 @@ bool is_paused(models::Stage stage, const json::Value& response, bool budget_lim
 void extend_request(json::Object& request, const json::Value& response) {
     request.at("messages")
         .as_array()
-        .push_back(
-            json::Object{
-                {"role", "assistant"},
-                {"content", json::member(response, "content")},
-            });
+        .push_back(json::Object{
+            {"role", "assistant"},
+            {"content", json::member(response, "content")},
+        });
     const std::string container = json::text_member(json::member(response, "container"), "id");
     if (!container.empty()) {
         request["container"] = container;
@@ -87,19 +87,21 @@ void log_summary(
     std::chrono::steady_clock::time_point started) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - started);
-    std::cerr << "Verify stage=" << models::stage_name(stage) << " elapsed_s=" << elapsed.count()
-              << " web_search_usage=" << reader.usage().web_searches
-              << " successful_search_results=" << reader.successful_searches()
-              << " input_tokens=" << reader.usage().input_tokens
-              << " output_tokens=" << reader.usage().output_tokens << '\n';
+    std::osyncstream(std::cerr) << "Verify stage=" << models::stage_name(stage)
+                                << " elapsed_s=" << elapsed.count()
+                                << " web_search_usage=" << reader.usage().web_searches
+                                << " successful_search_results=" << reader.successful_searches()
+                                << " input_tokens=" << reader.usage().input_tokens
+                                << " output_tokens=" << reader.usage().output_tokens << '\n';
 }
 
 /// Checks what the whole stage achieved and returns its report.
 std::string finish(
     models::Stage stage,
     const FableResponseReader& reader,
-    std::chrono::steady_clock::time_point started) {
-    if (reader.usage().web_searches == 0 || reader.successful_searches() == 0) {
+    std::chrono::steady_clock::time_point started,
+    bool use_web_tools) {
+    if (use_web_tools && (reader.usage().web_searches == 0 || reader.successful_searches() == 0)) {
         throw models::Failure(
             stage,
             "WEB_SEARCH_REQUIRED",
@@ -131,10 +133,11 @@ std::string FableStage::run(
     models::Stage stage,
     const std::string& system_prompt,
     const json::Object& input,
-    EvidenceRegistry& evidence) const {
+    EvidenceRegistry& evidence,
+    bool use_web_tools) const {
     const TimePoint started = std::chrono::steady_clock::now();
     const TimePoint deadline = started + config_.stage_timeout;
-    json::Object request = build_request(system_prompt, input);
+    json::Object request = build_request(system_prompt, input, use_web_tools);
     FableResponseReader reader(stage, evidence);
     for (int response_count = 0; response_count < kMaxApiResponses; ++response_count) {
         const std::uint64_t limit = output_limit(config_, reader.usage());
@@ -145,7 +148,7 @@ std::string FableStage::run(
         const json::Value response = send(stage, request, deadline);
         reader.read(response);
         if (!is_paused(stage, response, limit < kMaxOutputTokens)) {
-            return finish(stage, reader, started);
+            return finish(stage, reader, started, use_web_tools);
         }
         extend_request(request, response);
     }
@@ -154,7 +157,20 @@ std::string FableStage::run(
 }
 
 json::Object FableStage::build_request(
-    const std::string& system_prompt, const json::Object& input) const {
+    const std::string& system_prompt, const json::Object& input, bool use_web_tools) const {
+    json::Object message{{"role", "user"}, {"content", boost::json::serialize(input)}};
+    json::Object request{
+        {"model", config_.claude_model},
+        {"max_tokens", static_cast<std::int64_t>(kMaxOutputTokens)},
+        {"stream", true},
+        {"speed", "fast"},
+        {"output_config", json::Object{{"effort", config_.claude_effort}}},
+        {"system", system_prompt},
+        {"messages", json::Array{std::move(message)}},
+    };
+    if (!use_web_tools) {
+        return request;
+    }
     json::Object search{{"type", config_.search_tool}, {"name", "web_search"}};
     json::Object fetch{
         {"type", config_.fetch_tool},
@@ -174,17 +190,8 @@ json::Object FableStage::build_request(
     if (config_.fetch_max_uses) {
         fetch["max_uses"] = static_cast<std::int64_t>(*config_.fetch_max_uses);
     }
-    json::Object message{{"role", "user"}, {"content", boost::json::serialize(input)}};
-    // `max_tokens` is set again before every request, as the token budget shrinks: see `run`.
-    return {
-        {"model", config_.claude_model},
-        {"max_tokens", static_cast<std::int64_t>(kMaxOutputTokens)},
-        {"stream", true},
-        {"output_config", json::Object{{"effort", config_.claude_effort}}},
-        {"system", system_prompt},
-        {"messages", json::Array{std::move(message)}},
-        {"tools", json::Array{std::move(search), std::move(fetch)}},
-    };
+    request["tools"] = json::Array{std::move(search), std::move(fetch)};
+    return request;
 }
 
 json::Value FableStage::send(
@@ -199,20 +206,19 @@ json::Value FableStage::send(
         throw models::Failure(
             stage, "REQUEST_TOO_LARGE", "Claude continuation exceeds technical request limit");
     }
-    return post_(
-        PostRequest{
-            .provider = models::Provider::Claude,
-            .stage = stage,
-            .url = std::string(kEndpoint),
-            .body = std::move(body),
-            .headers =
-                {
-                    "Content-Type: application/json",
-                    "x-api-key: " + config_.anthropic_key,
-                    "anthropic-version: " + std::string(kApiVersion),
-                },
-            .timeout = remaining,
-        });
+    return post_(PostRequest{
+        .provider = models::Provider::Claude,
+        .stage = stage,
+        .url = std::string(kEndpoint),
+        .body = std::move(body),
+        .headers =
+            {
+                "Content-Type: application/json",
+                "x-api-key: " + config_.anthropic_key,
+                "anthropic-version: " + std::string(kApiVersion),
+            },
+        .timeout = remaining,
+    });
 }
 
 }  // namespace verify::services

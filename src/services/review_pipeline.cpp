@@ -3,10 +3,12 @@
 #include <chrono>
 #include <ctime>
 #include <exception>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string_view>
+#include <syncstream>
 #include <utility>
 
 #include "models/failure.hpp"
@@ -32,11 +34,10 @@ json::Object base_input(
     const models::ReviewInput& input, std::chrono::system_clock::time_point as_of) {
     json::Array context;
     for (const models::ContextMessage& message : input.context()) {
-        context.push_back(
-            json::Object{
-                {"role", models::role_name(message.role)},
-                {"content", message.content},
-            });
+        context.push_back(json::Object{
+            {"role", models::role_name(message.role)},
+            {"content", message.content},
+        });
     }
     return {
         {"question", input.question()},
@@ -44,26 +45,6 @@ json::Object base_input(
         {"context_complete", input.context_complete()},
         {"as_of", format_utc(as_of)},
     };
-}
-
-/// What Claude gets: the shared input and the answer to check. It has found no source yet, so there
-/// is no registry to hand over.
-json::Object critique_input(const json::Object& base, const models::ReviewInput& input) {
-    json::Object critique = base;
-    critique["answer"] = input.answer();
-    return critique;
-}
-
-json::Object astra_input(
-    const json::Object& base,
-    const models::ReviewInput& input,
-    const std::string& critique,
-    const EvidenceRegistry& evidence) {
-    json::Object arbitration = base;
-    arbitration["answer"] = input.answer();
-    arbitration["critique"] = critique;
-    arbitration["evidence"] = evidence.to_json();
-    return arbitration;
 }
 
 /// Logs a failed review: where, why and how long the stage had run. `detail` is only given for a
@@ -76,12 +57,13 @@ void log_failure(
     std::string_view detail = {}) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - stage_started);
-    std::cerr << "Verify failure stage=" << models::stage_name(stage) << " code=" << code
-              << " elapsed_s=" << elapsed.count();
+    std::osyncstream log(std::cerr);
+    log << "Verify failure stage=" << models::stage_name(stage) << " code=" << code
+        << " elapsed_s=" << elapsed.count();
     if (!detail.empty()) {
-        std::cerr << " detail=\"" << detail << '"';
+        log << " detail=\"" << detail << '"';
     }
-    std::cerr << '\n';
+    log << '\n';
 }
 
 /// Called from a catch block: logs the exception being handled and throws it on as the failure of
@@ -105,40 +87,58 @@ void log_failure(
     }
 }
 
+/// Keeps provider failures attributed to the branch that produced them.
+auto run_stage(models::Stage stage, auto&& action) {
+    const auto started = std::chrono::steady_clock::now();
+    try {
+        return action();
+    } catch (...) {
+        report_failure(stage, started);
+    }
+}
+
 }  // namespace
 
 ReviewPipeline::ReviewPipeline(models::Config config, PostFunction post, Clock clock)
     : config_(std::move(config)),
       fable_(config_, post),
-      astra_(config_, std::move(post)),
+      open_ai_(config_, std::move(post)),
       clock_(std::move(clock)) {}
 
 std::string ReviewPipeline::review(
     const models::ReviewInput& input, const StageObserver& on_stage) const {
-    models::Stage stage = models::Stage::Critique;
-    auto stage_started = std::chrono::steady_clock::now();
-    const auto enter = [&stage, &stage_started, &on_stage](models::Stage next) {
-        stage = next;
-        stage_started = std::chrono::steady_clock::now();
-        on_stage(next);
-    };
-    try {
-        EvidenceRegistry evidence;
-        const json::Object base = base_input(input, clock_());
+    using models::Stage;
 
-        enter(models::Stage::Critique);
-        const std::string critique =
-            fable_.run(stage, config_.critique_prompt, critique_input(base, input), evidence);
+    json::Object critique_input = run_stage(Stage::Critique, [&] {
+        json::Object document = base_input(input, clock_());
+        document["answer"] = input.answer();
+        return document;
+    });
+    on_stage(Stage::Critique);
+    EvidenceRegistry unused_sources;
+    const json::Object& document = critique_input;
+    auto astra = std::async(std::launch::async, [this, &document] {
+        return run_stage(Stage::Astra, [&] { return open_ai_.run(document, Stage::Astra); });
+    });
+    const std::string fable = run_stage(Stage::Critique, [&] {
+        return fable_.run(
+            Stage::Critique,
+            config_.critique_prompt,
+            document,
+            unused_sources,
+            /*use_web_tools=*/false);
+    });
+    const std::string astra_critique = astra.get();
 
-        enter(models::Stage::Astra);
-        const std::string answer = astra_.run(astra_input(base, input, critique, evidence));
+    on_stage(Stage::Luna);
+    critique_input["fable_critique"] = fable;
+    critique_input["astra_critique"] = astra_critique;
+    const std::string answer =
+        run_stage(Stage::Luna, [&] { return open_ai_.run(critique_input, Stage::Luna); });
 
-        enter(models::Stage::Validation);
-        require_known_urls(answer, evidence);
-        return answer;
-    } catch (...) {
-        report_failure(stage, stage_started);
-    }
+    on_stage(Stage::Validation);
+    run_stage(Stage::Validation, [&] { require_known_urls(answer, EvidenceRegistry{}); });
+    return answer;
 }
 
 }  // namespace verify::services

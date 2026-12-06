@@ -9,6 +9,7 @@
 #include "support/gated_post.hpp"
 #include "support/json_builders.hpp"
 #include "support/messages.hpp"
+#include "support/provider_replies.hpp"
 #include "support/review_script.hpp"
 #include "support/test.hpp"
 #include "support/tool_results.hpp"
@@ -69,7 +70,7 @@ TEST_CASE("GetReviewEndpoint: handle reports a finished review again, without a 
 
     expect(!is_error(result), "not an error");
     expect_eq(result_text(result), "Eight planets.", "text");
-    expect_eq(stand.post().call_count(), 2U, "no new upstream calls");
+    expect_eq(stand.post().call_count(), 3U, "no new upstream calls");
 }
 
 TEST_CASE("GetReviewEndpoint: handle reports a running review as pending") {
@@ -90,7 +91,9 @@ TEST_CASE("GetReviewEndpoint: handle reports a running review as pending") {
 
 TEST_CASE("GetReviewEndpoint: handle reports a failed review with its reason") {
     EndpointStand stand;
-    stand.post().fail("HTTP_429");
+    stand.post()
+        .fail(verify::models::Stage::Critique, "HTTP_429")
+        .reply(verify::models::Stage::Astra, verify::test_support::astra_reply("critique"));
     const Value started = stand.review_answer().handle(valid_review_arguments());
 
     const Value result =

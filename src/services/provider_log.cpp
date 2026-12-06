@@ -10,6 +10,7 @@
 #include <optional>
 #include <sstream>
 #include <string_view>
+#include <syncstream>
 #include <utility>
 
 #include "json/access.hpp"
@@ -85,7 +86,8 @@ void ProviderLog::write(const ProviderRecord& record) const noexcept {
 }
 
 std::optional<double> ProviderLog::cost_of(const ProviderRecord& record) const {
-    const std::optional<models::Rates>& rates = rates_.of(record.provider);
+    const std::optional<models::Rates>& rates =
+        record.stage == models::Stage::Luna ? rates_.luna : rates_.of(record.provider);
     if (!rates) {
         return std::nullopt;
     }
@@ -136,7 +138,8 @@ void ProviderLog::warn_once() const noexcept {
         return;
     }
     try {
-        std::cerr << "Verify log file cannot be written: " << path_.string() << '\n';
+        std::osyncstream(std::cerr)
+            << "Verify log file cannot be written: " << path_.string() << '\n';
     } catch (...) {  // NOLINT(bugprone-empty-catch): there is no one left to tell
         // Nothing else can be done about a stderr that does not work.
     }

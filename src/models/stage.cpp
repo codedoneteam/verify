@@ -8,6 +8,8 @@ std::string_view stage_name(Stage stage) noexcept {
             return "fable_critique";
         case Stage::Astra:
             return "astra";
+        case Stage::Luna:
+            return "luna";
         case Stage::Validation:
             return "validation";
     }

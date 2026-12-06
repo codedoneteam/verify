@@ -12,6 +12,7 @@ namespace verify::models {
 struct RateCard {
     std::optional<Rates> claude{};
     std::optional<Rates> openai{};
+    std::optional<Rates> luna{};
 
     /// The rates of `provider`, if they are known.
     [[nodiscard]] const std::optional<Rates>& of(Provider provider) const noexcept {

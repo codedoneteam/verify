@@ -16,6 +16,7 @@ TEST_CASE("stage_name: names every stage the way MCP results and logs show it") 
     const Case cases[] = {
         {Stage::Critique, "fable_critique"},
         {Stage::Astra, "astra"},
+        {Stage::Luna, "luna"},
         {Stage::Validation, "validation"},
     };
 

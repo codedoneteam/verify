@@ -32,12 +32,19 @@ class JobStore {
 public:
     using Clock = std::function<std::chrono::steady_clock::time_point()>;
 
-    /// How long start() and poll() wait for a running job before they report it as pending.
-    static constexpr std::chrono::seconds kDefaultWait{10};
+    /// A short initial wait gives the client a job ID before it starts long polling.
+    static constexpr std::chrono::seconds kDefaultWait{30};
 
     explicit JobStore(
         const ReviewPipeline& pipeline,
         std::chrono::milliseconds wait = kDefaultWait,
+        Clock clock = [] { return std::chrono::steady_clock::now(); });
+
+    /// Allows the initial request and subsequent polls to have separate wait budgets.
+    JobStore(
+        const ReviewPipeline& pipeline,
+        std::chrono::milliseconds start_wait,
+        std::chrono::milliseconds poll_wait,
         Clock clock = [] { return std::chrono::steady_clock::now(); });
 
     JobStore(const JobStore&) = delete;
@@ -63,13 +70,15 @@ private:
     };
 
     [[nodiscard]] static bool is_finished(const Job& job);
-    [[nodiscard]] models::JobStatus status_of(const std::string& job_id, const Job& job) const;
+    [[nodiscard]] models::JobStatus status_of(
+        const std::string& job_id, const Job& job, std::chrono::milliseconds wait) const;
     void discard_expired(TimePoint now);
     void evict_oldest_if_full();
     [[nodiscard]] StartResult launch(models::ReviewInput input, TimePoint now);
 
     const ReviewPipeline& pipeline_;
-    std::chrono::milliseconds wait_;
+    std::chrono::milliseconds start_wait_;
+    std::chrono::milliseconds poll_wait_;
     Clock clock_;
     std::map<std::string, Job> jobs_;
 };
