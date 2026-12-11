@@ -1,0 +1,230 @@
+#include "services/fable_stage.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <string_view>
+#include <syncstream>
+#include <utility>
+
+#include "models/failure.hpp"
+#include "models/usage.hpp"
+#include "services/fable_response_reader.hpp"
+#include "text/blank.hpp"
+
+namespace verify::services {
+namespace {
+
+constexpr std::string_view kEndpoint = "https://api.anthropic.com/v1/messages";
+constexpr std::string_view kApiVersion = "2023-06-01";
+
+constexpr std::uint64_t kMaxOutputTokens = 128000;
+
+constexpr int kMaxApiResponses = 64;
+constexpr std::size_t kMaxRequestBytes = std::size_t{96} * 1024 * 1024;
+
+
+
+constexpr std::string_view kFirstFullInclusionSearchTool = "web_search_20260318";
+constexpr std::string_view kFirstFullInclusionFetchTool = "web_fetch_20260318";
+constexpr std::string_view kFirstDirectCallerSearchTool = "web_search_20260209";
+constexpr std::string_view kFirstDirectCallerFetchTool = "web_fetch_20260209";
+
+
+
+std::uint64_t output_limit(const models::Config& config, const models::Usage& spent) {
+    if (!config.stage_token_budget) {
+        return kMaxOutputTokens;
+    }
+    const std::uint64_t budget = *config.stage_token_budget;
+    const std::uint64_t left = spent.tokens() < budget ? budget - spent.tokens() : 0;
+    return std::min(kMaxOutputTokens, left);
+}
+
+models::Failure budget_failure(models::Stage stage) {
+    return {stage, "TOKEN_BUDGET_EXCEEDED", "Claude used up the token budget of the stage"};
+}
+
+
+
+
+bool is_paused(models::Stage stage, const json::Value& response, bool budget_limited) {
+    const std::string reason = json::text_member(response, "stop_reason");
+    if (reason == "pause_turn") {
+        return true;
+    }
+    if (reason == "max_tokens") {
+        if (budget_limited) {
+            throw budget_failure(stage);
+        }
+        throw models::Failure(stage, "TOKEN_LIMIT", "Claude hit output token limit");
+    }
+    if (reason == "refusal") {
+        throw models::Failure(stage, "MODEL_REFUSAL", "Claude declined the request");
+    }
+    if (reason != "end_turn") {
+        throw models::Failure(stage, "INCOMPLETE_RESPONSE", "Claude did not finish normally");
+    }
+    return false;
+}
+
+
+
+void extend_request(json::Object& request, const json::Value& response) {
+    request.at("messages")
+        .as_array()
+        .push_back(json::Object{
+            {"role", "assistant"},
+            {"content", json::member(response, "content")},
+        });
+    const std::string container = json::text_member(json::member(response, "container"), "id");
+    if (!container.empty()) {
+        request["container"] = container;
+    }
+}
+
+void log_summary(
+    models::Stage stage,
+    const FableResponseReader& reader,
+    std::chrono::steady_clock::time_point started) {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - started);
+    std::osyncstream(std::cerr) << "Verify stage=" << models::stage_name(stage)
+                                << " elapsed_s=" << elapsed.count()
+                                << " web_search_usage=" << reader.usage().web_searches
+                                << " successful_search_results=" << reader.successful_searches()
+                                << " input_tokens=" << reader.usage().input_tokens
+                                << " output_tokens=" << reader.usage().output_tokens << '\n';
+}
+
+
+std::string finish(
+    models::Stage stage,
+    const FableResponseReader& reader,
+    std::chrono::steady_clock::time_point started) {
+    if (text::is_blank(reader.report())) {
+        throw models::Failure(stage, "EMPTY_RESPONSE", "Claude returned no report");
+    }
+    std::string report = reader.report();
+    if (!reader.unavailable_documents().empty()) {
+        report += "\nWeb Fetch limitations (some documents were unavailable): " +
+                  boost::json::serialize(reader.unavailable_documents());
+    }
+    if (reader.refused_searches() > 0) {
+        report += "\nWeb Search limitation (the limit of searches was reached; refused searches: " +
+                  std::to_string(reader.refused_searches()) +
+                  "): the verification may be incomplete.";
+    }
+    log_summary(stage, reader, started);
+    return report;
+}
+
+}
+
+FableStage::FableStage(const models::Config& config, PostFunction post)
+    : config_(config), post_(std::move(post)) {}
+
+std::string FableStage::run(
+    models::Stage stage,
+    const std::string& system_prompt,
+    const json::Object& input,
+    EvidenceRegistry& evidence,
+    bool use_web_tools) const {
+    const TimePoint started = std::chrono::steady_clock::now();
+    const TimePoint deadline = started + config_.stage_timeout;
+    json::Object request = build_request(system_prompt, input, use_web_tools);
+    FableResponseReader reader(stage, evidence);
+    for (int response_count = 0; response_count < kMaxApiResponses; ++response_count) {
+        const std::uint64_t limit = output_limit(config_, reader.usage());
+        if (limit == 0) {
+            throw budget_failure(stage);
+        }
+        request["max_tokens"] = static_cast<std::int64_t>(limit);
+        const json::Value response = send(stage, request, deadline);
+        reader.read(response);
+        if (!is_paused(stage, response, limit < kMaxOutputTokens)) {
+            if (use_web_tools && reader.successful_searches() == 0) {
+                throw models::Failure(
+                    stage, "SEARCH_NOT_PERFORMED", "Claude returned no search results");
+            }
+            return finish(stage, reader, started);
+        }
+        extend_request(request, response);
+    }
+    throw models::Failure(
+        stage, "CONTINUATION_LIMIT", "Claude exceeded technical continuation limit");
+}
+
+json::Object FableStage::build_request(
+    const std::string& system_prompt, const json::Object& input, bool use_web_tools) const {
+    json::Object message{{"role", "user"}, {"content", boost::json::serialize(input)}};
+    json::Object request{
+        {"model", config_.claude_model},
+        {"max_tokens", static_cast<std::int64_t>(kMaxOutputTokens)},
+        {"stream", true},
+        {"output_config", json::Object{{"effort", config_.claude_effort}}},
+        {"system", system_prompt},
+        {"messages", json::Array{std::move(message)}},
+    };
+    if (!use_web_tools) {
+        return request;
+    }
+    json::Object search{{"type", config_.search_tool}, {"name", "web_search"}};
+    json::Object fetch{
+        {"type", config_.fetch_tool},
+        {"name", "web_fetch"},
+        {"citations", json::Object{{"enabled", true}}},
+    };
+    if (std::string_view(config_.search_tool) >= kFirstDirectCallerSearchTool) {
+        search["allowed_callers"] = json::Array{"direct"};
+    }
+    if (std::string_view(config_.fetch_tool) >= kFirstDirectCallerFetchTool) {
+        fetch["allowed_callers"] = json::Array{"direct"};
+    }
+    if (std::string_view(config_.search_tool) >= kFirstFullInclusionSearchTool) {
+        search["response_inclusion"] = "full";
+    }
+    if (std::string_view(config_.fetch_tool) >= kFirstFullInclusionFetchTool) {
+        fetch["response_inclusion"] = "full";
+    }
+
+    if (config_.search_max_uses) {
+        search["max_uses"] = static_cast<std::int64_t>(*config_.search_max_uses);
+    }
+    if (config_.fetch_max_uses) {
+        fetch["max_uses"] = static_cast<std::int64_t>(*config_.fetch_max_uses);
+    }
+    request["tools"] = json::Array{std::move(search), std::move(fetch)};
+    return request;
+}
+
+json::Value FableStage::send(
+    models::Stage stage, const json::Object& request, TimePoint deadline) const {
+    const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (remaining.count() <= 0) {
+        throw models::Failure(stage, "TIMEOUT", "Claude stage exceeded technical time limit");
+    }
+    std::string body = boost::json::serialize(request);
+    if (body.size() > kMaxRequestBytes) {
+        throw models::Failure(
+            stage, "REQUEST_TOO_LARGE", "Claude continuation exceeds technical request limit");
+    }
+    return post_(PostRequest{
+        .provider = models::Provider::Claude,
+        .stage = stage,
+        .url = std::string(kEndpoint),
+        .body = std::move(body),
+        .headers =
+            {
+                "Content-Type: application/json",
+                "x-api-key: " + config_.anthropic_key,
+                "anthropic-version: " + std::string(kApiVersion),
+            },
+        .timeout = remaining,
+    });
+}
+
+}

@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "models/context_message.hpp"
+
+namespace verify::models {
+
+inline constexpr std::size_t kMaxTextBytes = 200000;
+inline constexpr std::size_t kMaxContextMessages = 100;
+inline constexpr std::size_t kMaxContextBytes = 400000;
+inline constexpr std::size_t kMaxRequestIdBytes = 128;
+
+inline constexpr std::size_t kMinEchoCheckBytes = 80;
+
+
+
+
+
+class ReviewInput {
+public:
+
+    ReviewInput(
+        std::string question,
+        std::string answer,
+        std::vector<ContextMessage> context,
+        bool context_complete,
+        std::string request_id);
+
+    [[nodiscard]] const std::string& question() const noexcept { return question_; }
+    [[nodiscard]] const std::string& answer() const noexcept { return answer_; }
+    [[nodiscard]] const std::vector<ContextMessage>& context() const noexcept { return context_; }
+    [[nodiscard]] bool context_complete() const noexcept { return context_complete_; }
+    [[nodiscard]] const std::string& request_id() const noexcept { return request_id_; }
+
+
+    [[nodiscard]] bool same_content(const ReviewInput& other) const;
+
+private:
+    std::string question_;
+    std::string answer_;
+    std::vector<ContextMessage> context_;
+    bool context_complete_;
+    std::string request_id_;
+};
+
+}
